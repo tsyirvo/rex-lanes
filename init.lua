@@ -504,20 +504,25 @@ end
 -- rex.ui.pick refuses a longer list.
 local MAX_ITEMS = 2000
 
--- The rows for a list of worktrees or branches.
-local function rows(list)
-  local items = {}
-  for _, choice in ipairs(list) do
-    -- One place is kept for the BRANCHES row.
-    if not choice.hidden and #items < MAX_ITEMS - 1 then
-      items[#items + 1] = {
-        id       = choice.name,
-        subtitle = (choice.changed and "modified · " or "") .. choice.subject,
-        detail   = choice.age,
-      }
-    end
+local function rows(choices, first)
+  local items = first and { first } or {}
+  for _, choice in ipairs(choices) do
+    if #items == MAX_ITEMS then break end
+    items[#items + 1] = {
+      id       = choice.name,
+      subtitle = (choice.changed and "modified · " or "") .. choice.subject,
+      detail   = choice.age,
+    }
   end
   return items
+end
+
+local function without_default(choices)
+  local visible = {}
+  for _, choice in ipairs(choices) do
+    if not choice.hidden then visible[#visible + 1] = choice end
+  end
+  return visible
 end
 
 -- The id of the row that leads to the branches. No branch can have this name,
@@ -528,16 +533,16 @@ local BRANCHES = "..branches"
 -- shows a prompt's title as a tag before the field, so the title and the
 -- placeholder read as one sentence.
 local function pick_name(choices)
-  local worktrees, branches = rows(choices.worktrees), rows(choices.branches)
-  if #branches > 0 then
-    table.insert(worktrees, 1, { id = BRANCHES, title = "Branches without a worktree…", detail = #branches .. " ›" })
-  end
+  local branches = rows(without_default(choices.branches))
+  local branch_menu = #branches > 0 and {
+    id = BRANCHES, title = "Branches without a worktree…", detail = #branches .. " ›",
+  } or nil
 
   local answer = ask{
     title       = "New worktree",
     placeholder = "from " .. choices.base,
     confirm     = "New worktree with the typed name",
-    items       = worktrees,
+    items       = rows(without_default(choices.worktrees), branch_menu),
     allow_other = true,
   }
   if answer == BRANCHES then
@@ -602,10 +607,7 @@ local function remove_worktree(ctx)
   local choices = read_choices(cwd)
   local removable = {}
   for _, w in ipairs(choices.worktrees) do
-    if w.path ~= choices.main then
-      w.hidden = false
-      removable[#removable + 1] = w
-    end
+    if w.path ~= choices.main then removable[#removable + 1] = w end
   end
   if #removable == 0 then fail("no worktrees to remove besides the main checkout") end
 

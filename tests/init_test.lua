@@ -300,6 +300,18 @@ test("removing offers every worktree but the main checkout", function()
   eq(table.concat({ command[5], unpack(command, 8) }, "|"), "remove|a|/srv/repo.a|/srv/repo|")
 end)
 
+test("remove uses all 2,000 palette rows for worktrees", function()
+  setup({})
+  for i = 1, 2001 do
+    state.choices.worktrees[i] = choice("worktree-" .. i)
+  end
+  state.answers = {}
+  eq(run("lanes_remove"), nil)
+  local items = state.prompts[1].items
+  eq(#items, 2000)
+  eq(items[2000].id, "worktree-2000")
+end)
+
 test("with only the main checkout, there is nothing to remove", function()
   setup({})
   state.choices.worktrees = { choice("main", { path = "/srv/repo" }) }
