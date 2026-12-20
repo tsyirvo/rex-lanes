@@ -297,7 +297,7 @@ test("removing offers every worktree but the main checkout", function()
   eq(run("lanes_remove"), nil)
   eq(ids(state.prompts[1]), "main,a")
   local command = modal_command()
-  eq(table.concat({ command[5], unpack(command, 8) }, "|"), "remove|a|/srv/repo.a|/srv/repo|")
+  eq(table.concat({ command[5], unpack(command, 8) }, "|"), "remove|/srv/repo.a|/srv/repo")
 end)
 
 test("remove uses all 2,000 palette rows for worktrees", function()
@@ -442,7 +442,7 @@ local function track(path, session_id)
 end
 
 local function close(from)
-  return state.actions.lanes_close.run({ session_id = from }, { path = WORKTREE, branch = "feat", main = MAIN })
+  return state.actions.lanes_close.run({ session_id = from }, { path = WORKTREE, main = MAIN })
 end
 
 local function shown()
@@ -555,6 +555,16 @@ test("opening goes to the exact tab with a pane in the checkout", function()
   eq(session_id, "main")
   eq(window_id, "tab2")
   eq(out.created, false)
+end)
+
+test("quiet open returns the exact tab without selecting it", function()
+  session_actions({ { "main", { cwd = MAIN, window = "tab2" } } })
+  local out = state.actions.lanes_open.run({ session_id = "main" }, {
+    path = MAIN, branch = "b", main = MAIN, quiet = true,
+  })
+  eq(out.session_id, "main")
+  eq(out.window_id, "tab2")
+  eq(#state.queued, 0, "session selections")
 end)
 
 test("a detached pane is never a place to go", function()

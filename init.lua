@@ -354,19 +354,19 @@ end
 -- session the action runs from, the modal's. agent is nil when nobody picked
 -- one yet. A missing lane then comes back as needs_agent instead of being
 -- built, so the modal can ask. "" is no agent.
-function M.open(ctx, path, branch, main, repo, agent, quiet)
-  local wt = L.describe(path, branch, main, repo)
+local function open_lane(ctx, args)
+  local wt = L.describe(args.path, args.branch, args.main, args.repo)
   if not is_dir(wt.path) then fail("not a directory: " .. wt.path) end
   local snap = snapshot()
   local lane = live_lanes(snap)[wt.path] or lane_on(snap, wt.path)
   local created, window_id = lane == nil, lane and lane.window_id
   if created then
-    if agent == nil then return { needs_agent = true } end
+    if args.agent == nil then return { needs_agent = true } end
     local create = M.options.open == "tab" and create_tab or create_session
-    lane, window_id = create(wt, agent, ctx.session_id)
+    lane, window_id = create(wt, args.agent, ctx.session_id)
     remember(wt.path, lane)
   end
-  if not quiet then show(lane.session_id, window_id) end
+  if not args.quiet then show(lane.session_id, window_id) end
   return { session_id = lane.session_id, window_id = window_id, created = created }
 end
 
@@ -613,7 +613,7 @@ local function remove_worktree(ctx)
 
   local name = ask{ title = "Remove worktree", placeholder = "unmerged branches are kept", items = rows(removable) }
   if name == nil then return end
-  open_modal(ctx, cwd, "remove", { name, named(removable, name).path, choices.main, choices.repo })
+  open_modal(ctx, cwd, "remove", { named(removable, name).path, choices.main })
 end
 
 -- nil when the options are fine, else the first mistake.
@@ -725,13 +725,13 @@ function M.session_actions(config)
     name  = "lanes_open",
     title = "Lanes: Open Session or Tab",
     args  = { path = "string", branch = "string", main = "string", repo = "string?", agent = "string?", quiet = "boolean?" },
-    run = function(ctx, args) return M.open(ctx, args.path, args.branch, args.main, args.repo, args.agent, args.quiet) end,
+    run = open_lane,
   }
 
   rex.action{
     name  = "lanes_close",
     title = "Lanes: Close Session or Tab",
-    args  = { path = "string", branch = "string", main = "string", repo = "string?" },
+    args  = { path = "string", main = "string" },
     run = function(ctx, args) return M.close(ctx, args.path, args.main) end,
   }
 end

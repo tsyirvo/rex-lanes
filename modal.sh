@@ -14,7 +14,7 @@
 # In a floating terminal, which shows wt and its hooks:
 #
 #   create NAME BASE AGENT MAIN REPO     create a worktree, open its session or tab
-#   remove NAME PATH MAIN REPO           remove a worktree, close its session or tab
+#   remove PATH MAIN                     remove a worktree, close its session or tab
 #
 # CLIENT is the Rex client that opened the modal, or "" if it is not known.
 # BUNDLE is Lua that defines lanes_open and lanes_close (see init.lua). They run
@@ -157,20 +157,20 @@ If the session is in the sidebar, turn on Rex → Settings → Rex Server → Re
 }
 
 remove() {
-  local name=$1 path=$2 main=$3 repo=$4
+  local path=$1 main=$2
   # -C main: wt never has to move this shell out of the worktree it deletes.
   # Without --foreground, wt runs its checks and hooks here, moves the worktree
   # to its trash and returns; freeing the disk space carries on in the
   # background, so nobody waits for it. wt says itself when it keeps a branch.
-  dim "wt remove $name"
+  dim "wt remove $path"
   command wt remove -C "$main" "$path" || hold "wt remove failed (see above)"
 
   # Shown before the session closes: the modal may live in that session.
-  printf '\n\033[32m✓ Removed %s\033[0m\n' "$name"
+  printf '\n\033[32m✓ Removed %s\033[0m\n' "$path"
   sleep 1
 
-  rexdo lanes_close "path=$path" "branch=$name" "main=$main" "repo=$repo" >/dev/null \
-    || hold "Removed $name, but could not close its Rex session or tab"
+  rexdo lanes_close "path=$path" "main=$main" >/dev/null \
+    || hold "Removed $path, but could not close its Rex session or tab"
 }
 
 case $MODE in

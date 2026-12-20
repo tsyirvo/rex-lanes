@@ -178,17 +178,17 @@ opening_a_worktree_prints_the_result_and_leaves_the_switch_to_init() {
 
 removes_a_worktree_and_closes_its_lane() {
   git worktree add -q -b merged "$REPO.merged"
-  run_modal "$REPO.merged" remove merged "$REPO.merged" "$REPO" repo
+  run_modal "$REPO.merged" remove "$REPO.merged" "$REPO"
   eq "$MODAL_STATUS" 0 "modal status, output: $MODAL_OUTPUT"
   eq "$(worktree_count)" 1 "worktrees"
-  has "$(rex_calls)" "lanes_close path=$REPO.merged branch=merged"
+  has "$(rex_calls)" "lanes_close path=$REPO.merged main=$REPO"
 }
 
 removes_the_selected_path_when_its_branch_moves() {
   git worktree add -q -b selected "$REPO.selected"
   git -C "$REPO.selected" switch -qc replacement
   git worktree add -q "$REPO.other" selected
-  run_modal "$REPO" remove selected "$REPO.selected" "$REPO" repo
+  run_modal "$REPO" remove "$REPO.selected" "$REPO"
   eq "$MODAL_STATUS" 0 "modal status, output: $MODAL_OUTPUT"
   [[ ! -d $REPO.selected ]] || fail "selected worktree still exists"
   eq "$(git -C "$REPO.other" branch --show-current)" selected "other worktree's branch"
@@ -198,7 +198,7 @@ removes_the_selected_path_when_its_branch_moves() {
 keeps_a_worktree_with_uncommitted_changes() {
   git worktree add -q -b dirty "$REPO.dirty"
   echo work >"$REPO.dirty/file"
-  run_modal "$REPO" remove dirty "$REPO.dirty" "$REPO" repo
+  run_modal "$REPO" remove "$REPO.dirty" "$REPO"
   eq "$MODAL_STATUS" 1 "modal status"
   eq "$(cat "$REPO.dirty/file")" work "the file"
   eq "$(rex_calls)" "" "rex calls"
