@@ -63,13 +63,6 @@ function L.path_of(pwd)
   return (path:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
 end
 
--- The parent directory of dir. nil at the root.
-function L.parent_of(dir)
-  local parent = dir:gsub("/+$", ""):match("^(.*)/[^/]*$")
-  if parent == nil then return nil end
-  return parent == "" and "/" or parent
-end
-
 function L.is_within(dir, root)
   return dir == root or dir:sub(1, #root + 1) == root .. "/"
 end

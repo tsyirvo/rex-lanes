@@ -9,23 +9,21 @@
 --   rex.bind("cmd+alt+backspace", "lanes_remove")
 --
 -- How the pieces fit:
---   lanes_new and lanes_remove open a floating terminal (the modal) over the
---   current window. The modal starts in the directory of the focused pane and
---   runs modal.sh with picker.sh. The two actions return immediately, because
---   an action can't read input and must finish in 30 seconds.
---
---   The modal then runs lanes_open or lanes_close. These actions build or
---   close the worktree's session or tab (its lane).
+--   lanes_new and lanes_remove ask in the command palette with rex.ui. To open
+--   a worktree, they need no window. To create or remove one, they open a
+--   floating terminal (the modal) that shows wt and its hooks, and return: an
+--   action must finish in 30 seconds, not counting the time a person takes.
 --
 --   lanes_new and lanes_remove run on this machine, but the focused pane can be
 --   on a remote host:
 --     - rex.exec and io see only this machine.
---     - rex.session, rex.block.call and rex.call reach the pane's machine.
---   So these actions find the repository with the pane's list_dir method. They
---   give the modal the text of those scripts and of a bundle (see L.bundle),
---   not file paths. A remote host needs no copy of Lanes.
+--     - rex.exec.session, rex.session, rex.block.call and rex.call reach the
+--       pane's machine.
+--   So all the work on the repository is in modal.sh, which runs on the pane's
+--   machine. These actions send it the text of that script and of a bundle (see
+--   L.bundle), not file paths. A remote host needs no copy of Lanes.
 --
---   The modal runs the bundle with `rex do` on the pane's machine. lanes_open
+--   modal.sh runs the bundle with `rex do` on the pane's machine. lanes_open
 --   and lanes_close exist only there. They can use rex.exec, io and the state
 --   file, because the worktree and its sessions are on that machine. Each
 --   machine has its own state file.
@@ -35,7 +33,7 @@
 --   server knows that app by a different ID. In that case the modal omits -C,
 --   and Rex uses the only connected app.
 --
---   Switching the app to another session from `rex do` needs Remote Control
+--   Switching the app to another session from the modal needs Remote Control
 --   (Rex → Settings → Rex Server). Without it the session is still created,
 --   and the modal says how to reach it.
 --
@@ -81,7 +79,7 @@ local OPTIONS = { agents = true, bounds = true, layouts = true, open = true }
 -- init.lua, and people don't see a log line. So the actions report the problem.
 local setup_error
 
--- The text of the modal's scripts and of the bundle. Setup reads them.
+-- The text of modal.sh and of the bundle. Setup reads them.
 local modal_text, bundle_text
 
 -- The modal layer open in each session, so a second press replaces it.
@@ -144,26 +142,6 @@ local function pane_cwd(block_id, session_id)
     if cwd and cwd ~= "" then return cwd end
   end
   return reported_cwd(block_id, session_id)
-end
-
--- Tells if dir is in a git repository, on the machine of the block. The search
--- starts at dir and goes up to the root. A directory that the block can't read
--- has no entries, so the search continues above it. A .git entry is a directory,
--- or a file in a worktree or a submodule.
-local function in_repo(block_id, dir)
-  while dir do
-    local listing, err = rex.block.call(TERMINAL, "list_dir", {
-      block_id = block_id, path = dir, prefix = ".git", files = true,
-    })
-    if listing == nil then
-      fail("can't look for a git repository in " .. dir .. ": " .. tostring(err))
-    end
-    for _, entry in ipairs(listing.entries or {}) do
-      if entry.name == ".git" then return true end
-    end
-    dir = L.parent_of(dir)
-  end
-  return false
 end
 
 -- Where a worktree lives is its lane: { session_id } for a whole session, or
@@ -376,19 +354,19 @@ end
 -- session the action runs from, the modal's. agent is nil when nobody picked
 -- one yet. A missing lane then comes back as needs_agent instead of being
 -- built, so the modal can ask. "" is no agent.
-function M.open(ctx, path, branch, main, repo, agent)
-  local wt = L.describe(path, branch, main, repo)
+local function open_lane(ctx, args)
+  local wt = L.describe(args.path, args.branch, args.main, args.repo)
   if not is_dir(wt.path) then fail("not a directory: " .. wt.path) end
   local snap = snapshot()
   local lane = live_lanes(snap)[wt.path] or lane_on(snap, wt.path)
   local created, window_id = lane == nil, lane and lane.window_id
   if created then
-    if agent == nil then return { needs_agent = true } end
+    if args.agent == nil then return { needs_agent = true } end
     local create = M.options.open == "tab" and create_tab or create_session
-    lane, window_id = create(wt, agent, ctx.session_id)
+    lane, window_id = create(wt, args.agent, ctx.session_id)
     remember(wt.path, lane)
   end
-  show(lane.session_id, window_id)
+  if not args.quiet then show(lane.session_id, window_id) end
   return { session_id = lane.session_id, window_id = window_id, created = created }
 end
 
@@ -468,32 +446,174 @@ local function close_modal(session_id)
   end
 end
 
-local function open_modal(ctx, mode)
+local function pane_dir(ctx)
   if setup_error then fail(setup_error) end
-  local cwd = pane_cwd(ctx.block_id)
-  if cwd == nil then fail("can't tell which repo the focused pane is in") end
-  if not in_repo(ctx.block_id, cwd) then fail("not a git repository: " .. cwd) end
+  if rex.ui == nil then fail("this version of Rex can't ask in the command palette; update Rex") end
+  return pane_cwd(ctx.block_id) or fail("can't tell which repo the focused pane is in")
+end
 
-  local command = { "bash", "-c", modal_text, "lanes", mode, ctx.client_id or "", bundle_text }
-  if mode == "new" then
-    if M.options.agents == nil then
-      command[#command + 1] = "rex"
-    else
-      command[#command + 1] = "list"
-      for _, agent in ipairs(M.options.agents) do
-        -- "" meant "no agent" in older setups. The modal always offers that.
-        if agent ~= "" then command[#command + 1] = agent end
-      end
-    end
-  end
+local function script_command(mode, client_id, args)
+  local command = { "bash", "-c", modal_text, "lanes", mode, client_id, bundle_text }
+  for _, arg in ipairs(args) do command[#command + 1] = arg end
+  return command
+end
 
+-- Runs modal.sh on the pane's machine, without a window. Returns its output.
+local function run_script(cwd, mode, args)
+  local r = check(rex.exec.session(script_command(mode, "", args), { cwd = cwd, timeout = 20 }))
+  if r.timed_out then fail(mode .. " took too long") end
+  if not r.ok then fail(trim(r.output)) end
+  return trim(r.output)
+end
+
+local function run_json(cwd, mode, args)
+  return check(rex.json.decode(run_script(cwd, mode, args)))
+end
+
+local function open_modal(ctx, cwd, mode, args)
   close_modal(ctx.session_id)
+  local command = script_command(mode, ctx.client_id or "", args)
   local layer = check(rex.session.new_layer{
     bounds = M.options.bounds,
     focus  = true,
     layout = { block = { flavor = SHELL, label = "lanes", options = { command = command, cwd = cwd } } },
   })
   modals[ctx.session_id] = layer.layer_id
+end
+
+-- What there is to pick from: see choices in modal.sh.
+local function read_choices(cwd)
+  local args = { "rex" }
+  if M.options.agents then
+    args = { "list" }
+    for _, agent in ipairs(M.options.agents) do
+      -- "" meant "no agent" in older setups. Lanes always offers that.
+      if agent ~= "" then args[#args + 1] = agent end
+    end
+  end
+  return run_json(cwd, "choices", args)
+end
+
+-- The answer, or nil when the person cancelled.
+local function ask(prompt)
+  local answer, why, detail = rex.ui.pick(prompt)
+  if answer == nil and why ~= "cancelled" then fail("can't ask in the command palette: " .. (detail or why)) end
+  return answer
+end
+
+-- rex.ui.pick refuses a longer list.
+local MAX_ITEMS = 2000
+
+local function rows(choices, first)
+  local items = first and { first } or {}
+  for _, choice in ipairs(choices) do
+    if #items == MAX_ITEMS then break end
+    items[#items + 1] = {
+      id       = choice.name,
+      subtitle = (choice.changed and "modified · " or "") .. choice.subject,
+      detail   = choice.age,
+    }
+  end
+  return items
+end
+
+local function without_default(choices)
+  local visible = {}
+  for _, choice in ipairs(choices) do
+    if not choice.hidden then visible[#visible + 1] = choice end
+  end
+  return visible
+end
+
+-- The id of the row that leads to the branches. No branch can have this name,
+-- because git refuses "..".
+local BRANCHES = "..branches"
+
+-- Rex's list has no sections, so the branches have a list of their own. Rex
+-- shows a prompt's title as a tag before the field, so the title and the
+-- placeholder read as one sentence.
+local function pick_name(choices)
+  local branches = rows(without_default(choices.branches))
+  local branch_menu = #branches > 0 and {
+    id = BRANCHES, title = "Branches without a worktree…", detail = #branches .. " ›",
+  } or nil
+
+  local answer = ask{
+    title       = "New worktree",
+    placeholder = "from " .. choices.base,
+    confirm     = "New worktree with the typed name",
+    items       = rows(without_default(choices.worktrees), branch_menu),
+    allow_other = true,
+  }
+  if answer == BRANCHES then
+    return ask{ title = "New worktree", placeholder = "on an existing branch", items = branches }
+  end
+  return type(answer) == "table" and trim(answer.text) or answer
+end
+
+-- The agent's command, "" for none, or nil when the person cancelled.
+local function pick_agent(choices, placeholder)
+  local items = {}
+  for i, agent in ipairs(choices.agents) do
+    items[i] = { id = tostring(i), title = agent }
+  end
+  items[#items + 1] = { id = "none", title = "Terminal only" }
+  local id = ask{ title = "Agent", placeholder = placeholder, items = items }
+  return id and (choices.agents[tonumber(id)] or "")
+end
+
+local function named(list, name)
+  for _, choice in ipairs(list) do
+    if choice.name == name then return choice end
+  end
+end
+
+local function open_worktree(cwd, choices, worktree)
+  local args = { worktree.path, worktree.name, choices.main, choices.repo }
+  local opened = run_json(cwd, "open", args)
+  if opened.needs_agent then
+    local agent = pick_agent(choices, "to open " .. worktree.name)
+    if agent == nil then return end
+    args[#args + 1] = agent
+    opened = run_json(cwd, "open", args)
+  end
+  show(opened.session_id, opened.window_id)
+end
+
+local KIND_PLACEHOLDERS = {
+  ["local"] = "for existing branch %s",
+  remote    = "for remote branch %s",
+  new       = "for new branch %s",
+}
+
+local function new_worktree(ctx)
+  local cwd = pane_dir(ctx)
+  local choices = read_choices(cwd)
+  local name = pick_name(choices)
+  if name == nil or name == "" then return end
+
+  local worktree = named(choices.worktrees, name)
+  if worktree then return open_worktree(cwd, choices, worktree) end
+
+  local placeholder = KIND_PLACEHOLDERS[run_script(cwd, "kind", { name })]
+  if placeholder == nil then fail("not a valid branch name: " .. name) end
+  local agent = pick_agent(choices, placeholder:format(name))
+  if agent == nil then return end
+  open_modal(ctx, cwd, "create", { name, choices.base, agent, choices.main, choices.repo })
+end
+
+local function remove_worktree(ctx)
+  local cwd = pane_dir(ctx)
+  local choices = read_choices(cwd)
+  local removable = {}
+  for _, w in ipairs(choices.worktrees) do
+    if w.path ~= choices.main then removable[#removable + 1] = w end
+  end
+  if #removable == 0 then fail("no worktrees to remove besides the main checkout") end
+
+  local name = ask{ title = "Remove worktree", placeholder = "unmerged branches are kept", items = rows(removable) }
+  if name == nil then return end
+  open_modal(ctx, cwd, "remove", { named(removable, name).path, choices.main })
 end
 
 -- nil when the options are fine, else the first mistake.
@@ -556,11 +676,10 @@ local function prepare()
   if layouts == nil then return "fix the setup in init.lua: " .. err end
   local dir = install_dir()
   local init, layout = read_file(dir .. "/init.lua"), read_file(dir .. "/layout.lua")
-  local picker, modal = read_file(dir .. "/picker.sh"), read_file(dir .. "/modal.sh")
-  if not (init and layout and picker and modal) then
-    return "init.lua, layout.lua, picker.sh or modal.sh is missing from " .. dir
+  modal_text = read_file(dir .. "/modal.sh")
+  if not (init and layout and modal_text) then
+    return "init.lua, layout.lua or modal.sh is missing from " .. dir
   end
-  modal_text = picker .. "\n" .. modal
   bundle_text = L.bundle{ init = init, layout = layout, layouts = layouts, open = M.options.open, path = package.path }
 end
 
@@ -581,7 +700,7 @@ function M.setup(opts)
     description = "Create a worktree for the repo in the focused pane and open it in its own session or tab.",
     category    = "Lanes",
     keywords    = "git worktree branch create new worktrunk wt agent",
-    run = function(ctx) open_modal(ctx, "new") end,
+    run = new_worktree,
   }
 
   rex.action{
@@ -590,7 +709,7 @@ function M.setup(opts)
     description = "Remove a worktree of the repo in the focused pane and close its session or tab.",
     category    = "Lanes",
     keywords    = "git worktree delete remove worktrunk wt",
-    run = function(ctx) open_modal(ctx, "remove") end,
+    run = remove_worktree,
   }
 
   return M
@@ -605,14 +724,14 @@ function M.session_actions(config)
   rex.action{
     name  = "lanes_open",
     title = "Lanes: Open Session or Tab",
-    args  = { path = "string", branch = "string", main = "string", repo = "string?", agent = "string?" },
-    run = function(ctx, args) return M.open(ctx, args.path, args.branch, args.main, args.repo, args.agent) end,
+    args  = { path = "string", branch = "string", main = "string", repo = "string?", agent = "string?", quiet = "boolean?" },
+    run = open_lane,
   }
 
   rex.action{
     name  = "lanes_close",
     title = "Lanes: Close Session or Tab",
-    args  = { path = "string", branch = "string", main = "string", repo = "string?" },
+    args  = { path = "string", main = "string" },
     run = function(ctx, args) return M.close(ctx, args.path, args.main) end,
   }
 end
