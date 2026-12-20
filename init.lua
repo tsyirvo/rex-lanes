@@ -526,29 +526,47 @@ end
 -- rex.ui.pick refuses a longer list.
 local MAX_ITEMS = 2000
 
--- Rex shows a prompt's title as a tag before the field, so the title and the
--- placeholder read as one sentence.
-local function pick_name(choices)
+local function visible_items(list, to_item)
   local items = {}
-  local function add(choice, item)
-    if not choice.hidden and #items < MAX_ITEMS then
+  for _, choice in ipairs(list) do
+    -- One place is kept for the BRANCHES row.
+    if not choice.hidden and #items < MAX_ITEMS - 1 then
+      local item = to_item(choice)
       item.id = choice.name
       items[#items + 1] = item
     end
   end
-  for _, w in ipairs(choices.worktrees) do
-    add(w, { subtitle = (w.changed and "modified · " or "") .. w.subject, detail = w.age })
+  return items
+end
+
+-- The id of the row that leads to the branches. No branch can have this name,
+-- because git refuses "..".
+local BRANCHES = "..branches"
+
+-- Rex's list has no sections, so the branches have a list of their own. Rex
+-- shows a prompt's title as a tag before the field, so the title and the
+-- placeholder read as one sentence.
+local function pick_name(choices)
+  local worktrees = visible_items(choices.worktrees, function(w)
+    return { subtitle = (w.changed and "modified · " or "") .. w.subject, detail = w.age }
+  end)
+  local branches = visible_items(choices.branches, function(b)
+    return { subtitle = b.subject, detail = b.age }
+  end)
+  if #branches > 0 then
+    table.insert(worktrees, 1, { id = BRANCHES, title = "Branches without a worktree…", detail = #branches .. " ›" })
   end
-  for _, b in ipairs(choices.branches) do
-    add(b, { subtitle = "no worktree · " .. b.subject, detail = b.age })
-  end
+
   local answer = ask{
     title       = "New worktree",
     placeholder = "from " .. choices.base,
     confirm     = "New worktree with the typed name",
-    items       = items,
+    items       = worktrees,
     allow_other = true,
   }
+  if answer == BRANCHES then
+    return ask{ title = "New worktree", placeholder = "on an existing branch", items = branches }
+  end
   return type(answer) == "table" and trim(answer.text) or answer
 end
 
