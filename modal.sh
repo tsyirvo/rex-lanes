@@ -169,7 +169,7 @@ remove() {
   # to its trash and returns; freeing the disk space carries on in the
   # background, so nobody waits for it. wt says itself when it keeps a branch.
   dim "wt remove $name"
-  command wt remove -C "$main" "$name" || hold "wt remove failed (see above)"
+  command wt remove -C "$main" "$path" || hold "wt remove failed (see above)"
 
   # Shown before the session closes: the modal may live in that session.
   printf '\n\033[32m✓ Removed %s\033[0m\n' "$name"
