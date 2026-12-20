@@ -13,17 +13,16 @@ Press a key, type a branch, pick an agent. Lanes creates the worktree with [Work
 
 | Tool                                      | Tested with                     |
 | ----------------------------------------- | ------------------------------- |
-| [Rex](https://www.superlogical.com/)      | Mac app, October 2026 previews¹ |
+| [Rex](https://www.superlogical.com/)      | 1.1.0-preview.1 (needs `rex.ui`)¹ |
 | [WorkTrunk](https://worktrunk.dev) (`wt`) | 0.81.0²                         |
-| [fzf](https://github.com/junegunn/fzf)    | 0.74.5 (needs 0.71.0 or newer)  |
 | [jq](https://jqlang.org)                  | 1.7.1                           |
 | git, bash                                 | bash 3.2 (macOS default)        |
 
 ¹ Sessions survive server restarts from preview.23. Tab IDs may not: after a restart Lanes forgets a tab, but removing the worktree still closes it when every pane in the tab is in that worktree. ² Lanes requires schema 2 of `wt list --format=json`.
 
-Install Lanes on the Mac only. It also works in sessions on remote hosts, which need no copy of it, but `wt`, `fzf`, `jq`, `git`, `bash` and `rex` must be on the `PATH` of the machine the pane runs on.
+Install Lanes on the Mac only. It also works in sessions on remote hosts, which need no copy of it, but `wt`, `jq`, `git`, `bash` and `rex` must be on the `PATH` of the machine the pane runs on.
 
-Turn on **Rex → Settings → Rex Server → Remote Control** so Lanes can switch the app to a new session. Without it, open the session from the sidebar. A new tab needs no switching: it opens active in the session you are in.
+Turn on **Rex → Settings → Rex Server → Remote Control** so Lanes can switch the app to the session of a new worktree. Without it, open the session from the sidebar. A new tab needs no switching: it opens active in the session you are in.
 
 ## Install
 
@@ -47,14 +46,17 @@ Then run `rex config reload`. With `XDG_CONFIG_HOME` set, use `$XDG_CONFIG_HOME/
 
 Focus a pane in a git repo.
 
-**`lanes_new`** ("Lanes: New Worktree…"): the picker lists your worktrees (`●`) and, below them, local branches without a worktree (`○`), most recently committed first. The default branch isn't listed, but typing its name still works. Search matches names only, and worktrees stay above branches while you filter. The line at the bottom says what Return will do.
+**`lanes_new`** ("Lanes: New Worktree…"): the command palette lists your worktrees, each with its last commit, and "modified" if it has uncommitted changes. "Branches without a worktree…" leads to your other local branches, most recently committed first. The default branch isn't listed, but typing its name still works.
 
-- Return on an empty query uses the highlighted row. Alt-Return does so even with text typed.
-- Return with text typed uses exactly that name: a worktree opens its session or tab, or any tab with a pane in it; a local or remote-only branch gets a new worktree, with its commits untouched; any other name becomes a new branch from what the focused pane has checked out (its branch, or its commit on a detached HEAD), so running it from a worktree stacks the new branch on top.
+- Pick a worktree to open its session or tab, or any tab with a pane in it.
+- Pick a branch to give it a new worktree, with its commits untouched.
+- Type a name and pick "New worktree with the typed name". A local or remote-only branch gets a new worktree; any other name becomes a new branch from what the focused pane has checked out (its branch, or its commit on a detached HEAD), so running it from a worktree stacks the new branch on top.
+
+Every Rex app connected to the server shows the question. The first answer wins, and cancelling in one app cancels it in all of them.
 
 A new worktree then asks for an agent or "terminal only". In tab mode the tab opens in the session you ran `lanes_new` from, labelled with the branch.
 
-**`lanes_remove`** ("Lanes: Remove Worktree…"): pick a worktree (the preview shows status and recent commits). WorkTrunk removes it, refusing uncommitted changes and keeping unmerged branches, and Lanes closes its session or tab. If you were in that session, Lanes takes you to a session with a pane in the main checkout (whatever branch it's on), else to the next session in the list. It never creates a session here. A session that also holds other worktrees' tabs is kept: only the removed worktree's tabs close. A tab that is the last one of its session closes the session.
+**`lanes_remove`** ("Lanes: Remove Worktree…"): pick a worktree. WorkTrunk removes it, refusing uncommitted changes and keeping unmerged branches, and Lanes closes its session or tab. If you were in that session, Lanes takes you to a session with a pane in the main checkout (whatever branch it's on), else to the next session in the list. It never creates a session here. A session that also holds other worktrees' tabs is kept: only the removed worktree's tabs close. A tab that is the last one of its session closes the session.
 
 ## Configure
 
@@ -64,15 +66,16 @@ require("lanes").setup{
   -- Rex supports. Either way, only those on PATH are shown.
   agents = { "claude", "codex --full-auto" },
 
-  -- Modal x, y, width, height as fractions of the window.
+  -- x, y, width, height of the terminal that shows `wt`, as fractions of the
+  -- window.
   bounds = { 0.2, 0.15, 0.6, 0.6 },
 
   -- Session layouts per repo.
   layouts = require("lanes-layouts"),
 
   -- "session" (default): a new worktree gets a session of its own.
-  -- "tab": it gets one tab, with any panes, in the session you opened the
-  -- modal from. Existing sessions and tabs are found whichever you pick.
+  -- "tab": it gets one tab, with any panes, in the session you ran
+  -- lanes_new from. Existing sessions and tabs are found whichever you pick.
   open = "session",
 }
 ```
@@ -120,9 +123,9 @@ Keep layouts that use functions in their own file, loaded with `require`, becaus
 
 ## How it works
 
-Rex actions can't read input and must finish within 30 seconds, so `lanes_new` and `lanes_remove` only open a floating terminal running `modal.sh` and its picker, `picker.sh`. It runs the fzf pickers and `wt`, then runs `lanes_open` / `lanes_close` with `rex do`, which find or build the session or tab and switch the app to it.
+`lanes_new` and `lanes_remove` ask their questions in the command palette, with `rex.ui`. An action must finish within 30 seconds, not counting the time you take to answer, and `wt` hooks can take longer. So creating and removing a worktree happens in a floating terminal, which also shows the hooks' output.
 
-Actions run on the Mac, even when the pane is on a remote host, and `rex.exec` can only start programs on the Mac. So Lanes looks for the repository through the pane, and gives the floating terminal the text of those scripts and of a bundle holding its Lua and your layouts. `lanes_open` and `lanes_close` come from that bundle, so they run on the pane's machine.
+Actions run on the Mac, even when the pane is on a remote host. So everything that touches the repository is in `modal.sh`, which the actions run on the pane's machine: with `rex.exec.session` to read the worktrees or open one, and in the floating terminal to create or remove one. They send it as text, with a bundle holding Lanes' Lua and your layouts. The script runs `lanes_open` and `lanes_close` from that bundle with `rex do`, to find, build or close the session or tab.
 
 Session IDs, and for a tab its session and window ID, are stored in `$XDG_STATE_HOME/rex/lanes.json` (default `~/.local/state/rex/lanes.json`) on the machine that has the worktree; stale entries are dropped. Labels (`repo/branch` for a session, the branch for a tab) are display-only.
 

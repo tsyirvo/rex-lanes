@@ -49,26 +49,48 @@ end
 
 local state
 
--- A fake Rex. state holds the directories and repositories of the pane. The
+-- A fake Rex. state holds the directory of the pane. The
 -- pane is on a remote host, so rex.exec fails on this machine.
 local function fake_rex()
   state = {
     actions = {}, logs = {}, layers = {}, created = {}, queued = {},
     sessions = {}, blocks = {}, panes = {}, destroyed = {}, closed_windows = {}, new_windows = {}, listed = {},
-    cwd = "/srv/repo/sub", pwd = nil, git = { ["/srv/repo"] = true },
+    cwd = "/srv/repo/sub", pwd = nil,
+    scripts = {}, prompts = {}, outputs = {}, answers = { { text = "fresh" }, "none" }, kind = "new",
+    choices = { base = "main", repo = "", main = "/srv/repo", worktrees = {}, branches = {}, agents = { "claude" } },
     exec = function(argv) error("rex.exec on the wrong machine: " .. table.concat(argv, " "), 0) end,
   }
   rex = {
     action = function(a) state.actions[a.name] = a end,
     log = function(level, message) state.logs[#state.logs + 1] = level .. ": " .. message end,
-    exec = function(argv, opts) return state.exec(argv, opts) end,
+    exec = setmetatable({
+      -- Runs modal.sh on the pane's machine. Its JSON is the name of a table
+      -- that rex.json.decode returns.
+      session = function(argv, opts)
+        state.scripts[#state.scripts + 1] = { argv = argv, cwd = opts.cwd }
+        if state.script_error then return { ok = false, output = state.script_error .. "\n" } end
+        local mode = argv[5]
+        if mode == "kind" then return { ok = true, output = state.kind .. "\n" } end
+        local name = mode .. #state.scripts
+        state.outputs[name] = mode == "choices" and state.choices or table.remove(state.opened, 1)
+        return { ok = true, output = name .. "\n" }
+      end,
+    }, { __call = function(_, argv, opts) return state.exec(argv, opts) end }),
+    ui = {
+      pick = function(prompt)
+        state.prompts[#state.prompts + 1] = prompt
+        local answer = table.remove(state.answers, 1)
+        if answer == nil then return nil, "cancelled" end
+        return answer
+      end,
+    },
     layout = {
       block = function(spec) return { block = spec } end,
       horizontal = function(r, a, b) return { r, a, b } end,
       vertical = function(r, a, b) return { r, a, b } end,
     },
     json = {
-      decode = function() return state.saved or {} end,
+      decode = function(text) return state.outputs[text] or state.saved or {} end,
       encode = function(value)
         state.saved = value
         return "{}"
@@ -85,12 +107,6 @@ local function fake_rex()
           return state.cwd and { child = { cwd = state.cwd } } or {}
         end
         if method == "pwd" then return { pwd = state.pwd } end
-        if method == "list_dir" then
-          -- Rex also returns these entries for the prefix ".git".
-          local entries = { { name = ".github" }, { name = ".gitignore", file = true } }
-          if state.git[args.path] then entries[#entries + 1] = { name = ".git" } end
-          return { entries = entries }
-        end
       end,
     },
     session = {
@@ -165,54 +181,129 @@ local function load_bundle()
   package.preload["lanes.layout"] = function() return require("layout") end
 end
 
-test("the modal is the text of picker.sh and modal.sh, not a path", function()
+local function script_args(i)
+  local argv = state.scripts[i].argv
+  return table.concat({ argv[5], unpack(argv, 8) }, "|")
+end
+
+local function ids(prompt)
+  local list = {}
+  for _, item in ipairs(prompt.items) do list[#list + 1] = item.id end
+  return table.concat(list, ",")
+end
+
+local function choice(name, extra)
+  local c = { name = name, path = "/srv/repo." .. name, age = "2d", subject = "work", hidden = false }
+  for k, v in pairs(extra or {}) do c[k] = v end
+  return c
+end
+
+test("a new branch opens the modal, with the text of modal.sh, not a path", function()
   setup({})
+  state.answers = { { text = " fresh " }, "1" }
   eq(run("lanes_new"), nil)
   local command = modal_command()
   eq(command[1], "bash")
   eq(command[2], "-c")
-  has(command[3], "The new-worktree picker")
-  has(command[3], "The worktree modal")
-  eq(command[4], "lanes")
-  eq(command[5], "new")
+  has(command[3], "The part of Lanes that runs on the pane's machine")
   eq(command[6], "c1")
-  eq(command[8], "rex", "the agents' source")
+  eq(table.concat({ command[5], unpack(command, 8) }, "|"), "create|fresh|main|claude|/srv/repo|")
+  eq(state.layers[1].layout.block.options.cwd, "/srv/repo/sub", "the pane's directory")
 end)
 
-test("the modal starts in the pane's directory, not the repo root", function()
+test("the agents to offer are Rex's, or the configured ones", function()
   setup({})
-  eq(run("lanes_remove"), nil)
-  eq(state.layers[1].layout.block.options.cwd, "/srv/repo/sub")
-  eq(modal_command()[5], "remove")
-end)
-
-test("configured agents follow the bundle", function()
+  run("lanes_new")
+  eq(script_args(1), "choices|rex")
   setup({ agents = { "claude", "", "codex --full-auto" } })
-  eq(run("lanes_new"), nil)
-  local command = modal_command()
-  eq(command[8], "list")
-  eq(command[9], "claude")
-  eq(command[10], "codex --full-auto")
+  run("lanes_new")
+  eq(script_args(1), "choices|list|claude|codex --full-auto")
 end)
 
-test("the repo is found through the pane, without rex.exec", function()
+test("a script's problem is reported, opening nothing", function()
   setup({})
-  state.cwd = "/srv/repo/a/b/c"
-  eq(run("lanes_new"), nil)
-end)
-
-test("outside a repo the action fails, opening no modal", function()
-  setup({})
-  state.git = {}
-  has(run("lanes_new"), "not a git repository: /srv/repo/sub")
+  state.script_error = "not a git repository: /srv/repo/sub"
+  eq(run("lanes_new"), "lanes: not a git repository: /srv/repo/sub")
+  eq(#state.prompts, 0)
   eq(#state.layers, 0)
 end)
 
-test("a .gitignore or .github isn't a repo", function()
+test("a Rex without prompts is reported", function()
   setup({})
-  state.git = {}
-  state.cwd = "/srv/repo"
-  has(run("lanes_new"), "not a git repository")
+  rex.ui = nil
+  has(run("lanes_new"), "update Rex")
+end)
+
+test("worktrees come first, with the branches behind one row", function()
+  setup({})
+  state.choices.worktrees = { choice("main", { hidden = true }), choice("a", { changed = true }) }
+  state.choices.branches = { choice("b"), choice("c") }
+  state.answers = { "..branches", "c", "none" }
+  state.kind = "local"
+  eq(run("lanes_new"), nil)
+  eq(ids(state.prompts[1]), "..branches,a")
+  eq(state.prompts[1].items[2].subtitle, "modified · work")
+  eq(ids(state.prompts[2]), "b,c")
+  eq(state.prompts[3].placeholder, "for existing branch c")
+  eq(modal_command()[8], "c")
+  eq(modal_command()[10], "", "terminal only")
+end)
+
+test("a worktree with a session or tab is shown without a modal", function()
+  setup({})
+  state.choices.worktrees = { choice("a") }
+  state.answers = { "a" }
+  state.opened = { { session_id = "s7", window_id = "w7" } }
+  eq(run("lanes_new"), nil)
+  eq(script_args(2), "open|/srv/repo.a|a|/srv/repo|")
+  eq(state.queued[1][2].window_id, "w7")
+  eq(#state.prompts, 1, "prompts")
+  eq(#state.layers, 0, "modals")
+end)
+
+test("a worktree without a session or tab asks for an agent", function()
+  setup({})
+  state.choices.worktrees = { choice("main", { hidden = true }) }
+  state.answers = { { text = "main" }, "1" }
+  state.opened = { { needs_agent = true }, { session_id = "s8" } }
+  eq(run("lanes_new"), nil)
+  eq(script_args(3), "open|/srv/repo.main|main|/srv/repo||claude")
+  eq(state.queued[1][2].session_id, "s8")
+end)
+
+test("cancelling a question changes nothing", function()
+  for _, answers in ipairs({ {}, { { text = "fresh" } }, { { text = " " } } }) do
+    setup({})
+    state.answers = answers
+    eq(run("lanes_new"), nil)
+    eq(#state.layers, 0, "modals")
+  end
+end)
+
+test("an invalid name is refused", function()
+  setup({})
+  state.kind = "invalid"
+  eq(run("lanes_new"), "lanes: not a valid branch name: fresh")
+  eq(#state.layers, 0)
+end)
+
+test("removing offers every worktree but the main checkout", function()
+  setup({})
+  state.choices.worktrees = {
+    choice("elsewhere", { path = "/srv/repo" }), choice("main", { hidden = true }), choice("a"),
+  }
+  state.choices.branches = { choice("b") }
+  state.answers = { "a" }
+  eq(run("lanes_remove"), nil)
+  eq(ids(state.prompts[1]), "main,a")
+  local command = modal_command()
+  eq(table.concat({ command[5], unpack(command, 8) }, "|"), "remove|a|/srv/repo.a|/srv/repo|")
+end)
+
+test("with only the main checkout, there is nothing to remove", function()
+  setup({})
+  state.choices.worktrees = { choice("main", { path = "/srv/repo" }) }
+  has(run("lanes_remove"), "no worktrees to remove")
 end)
 
 test("the pwd fallback reads an OSC 7 URL", function()
@@ -293,7 +384,7 @@ test("a missing install file is reported once, with one prefix", function()
   local source = f:read("*a")
   f:close()
   assert(loadstring(source, "@/nonexistent/init.lua"))("lanes").setup({})
-  eq(run("lanes_new"), "lanes: init.lua, layout.lua, picker.sh or modal.sh is missing from /nonexistent")
+  eq(run("lanes_new"), "lanes: init.lua, layout.lua or modal.sh is missing from /nonexistent")
   eq(#state.layers, 0)
 end)
 

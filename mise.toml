@@ -1,5 +1,4 @@
 [tools]
-fzf = "0.74.5"
 gitleaks = "8.30.1"
 hk = "2.10.0"
 lua = "5.1.5"
@@ -12,7 +11,7 @@ run = ["lua tests/layout_test.lua", "lua tests/init_test.lua", "/bin/bash tests/
 
 [tasks.lint]
 description = "Check the shell scripts with shellcheck and with the bash macOS ships"
-run = ["shellcheck picker.sh modal.sh tests/modal_test.sh", "/bin/bash -n picker.sh", "/bin/bash -n modal.sh", "/bin/bash -n tests/modal_test.sh"]
+run = ["shellcheck modal.sh tests/modal_test.sh", "/bin/bash -n modal.sh", "/bin/bash -n tests/modal_test.sh"]
 
 [tasks.check]
 description = "Lint and test"

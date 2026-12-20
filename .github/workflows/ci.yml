@@ -13,7 +13,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y lua5.1 shellcheck
       - run: lua5.1 tests/layout_test.lua
       - run: lua5.1 tests/init_test.lua
-      - run: shellcheck picker.sh modal.sh tests/modal_test.sh
+      - run: shellcheck modal.sh tests/modal_test.sh
 
   # macOS ships bash 3.2, which the scripts must keep working under.
   # main requires a check named bash-3: PRs wait on it forever if it's renamed.
@@ -30,5 +30,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
         with:
-          install_args: fzf worktrunk
+          install_args: worktrunk
       - run: /bin/bash tests/modal_test.sh

@@ -302,13 +302,6 @@ test("path_of reads a path or an OSC 7 URL", function()
   eq(L.path_of("file:///srv/my%20work"), "/srv/my work")
 end)
 
-test("parent_of walks up to the root", function()
-  eq(L.parent_of("/a/b"), "/a")
-  eq(L.parent_of("/a/b/"), "/a")
-  eq(L.parent_of("/a"), "/")
-  eq(L.parent_of("/"), nil)
-end)
-
 test("serialize writes a table back as Lua", function()
   local text = assert(L.serialize({ { repo = "a\nb\"c", tabs = { { agent = true } }, n = 0.5 } }, "layouts"))
   local copy = assert(loadstring("return " .. text))()
