@@ -526,6 +526,8 @@ end
 -- rex.ui.pick refuses a longer list.
 local MAX_ITEMS = 2000
 
+-- The palette's width is fixed, and an item's detail takes room from its title.
+-- So everything but the name goes in the subtitle.
 local function pick_name(choices)
   local items = {}
   local function add(choice, item)
@@ -535,10 +537,10 @@ local function pick_name(choices)
     end
   end
   for _, w in ipairs(choices.worktrees) do
-    add(w, { subtitle = w.shown_path, icon = "folder", detail = w.changed and "uncommitted changes" or nil })
+    add(w, { subtitle = (w.changed and "uncommitted changes · " or "") .. w.shown_path, icon = "folder" })
   end
   for _, b in ipairs(choices.branches) do
-    add(b, { subtitle = b.subject, icon = "branch", detail = b.age })
+    add(b, { subtitle = b.age .. " · " .. b.subject, icon = "branch" })
   end
   local answer = ask{
     title       = "New worktree from " .. choices.base,
