@@ -376,7 +376,7 @@ end
 -- session the action runs from, the modal's. agent is nil when nobody picked
 -- one yet. A missing lane then comes back as needs_agent instead of being
 -- built, so the modal can ask. "" is no agent.
-function M.open(ctx, path, branch, main, repo, agent)
+function M.open(ctx, path, branch, main, repo, agent, quiet)
   local wt = L.describe(path, branch, main, repo)
   if not is_dir(wt.path) then fail("not a directory: " .. wt.path) end
   local snap = snapshot()
@@ -388,7 +388,7 @@ function M.open(ctx, path, branch, main, repo, agent)
     lane, window_id = create(wt, agent, ctx.session_id)
     remember(wt.path, lane)
   end
-  show(lane.session_id, window_id)
+  if not quiet then show(lane.session_id, window_id) end
   return { session_id = lane.session_id, window_id = window_id, created = created }
 end
 
@@ -468,25 +468,32 @@ local function close_modal(session_id)
   end
 end
 
-local function open_modal(ctx, mode)
+local function repo_cwd(ctx)
   if setup_error then fail(setup_error) end
   local cwd = pane_cwd(ctx.block_id)
   if cwd == nil then fail("can't tell which repo the focused pane is in") end
   if not in_repo(ctx.block_id, cwd) then fail("not a git repository: " .. cwd) end
+  return cwd
+end
 
-  local command = { "bash", "-c", modal_text, "lanes", mode, ctx.client_id or "", bundle_text }
-  if mode == "new" then
-    if M.options.agents == nil then
-      command[#command + 1] = "rex"
-    else
-      command[#command + 1] = "list"
-      for _, agent in ipairs(M.options.agents) do
-        -- "" meant "no agent" in older setups. The modal always offers that.
-        if agent ~= "" then command[#command + 1] = agent end
-      end
-    end
+local function script_command(mode, client_id, args)
+  local command = { "bash", "-c", modal_text, "lanes", mode, client_id, bundle_text }
+  for _, arg in ipairs(args) do command[#command + 1] = arg end
+  return command
+end
+
+-- The script's arguments that say which agents to offer.
+local function agent_args()
+  if M.options.agents == nil then return { "rex" } end
+  local args = { "list" }
+  for _, agent in ipairs(M.options.agents) do
+    -- "" meant "no agent" in older setups. The modal always offers that.
+    if agent ~= "" then args[#args + 1] = agent end
   end
+  return args
+end
 
+local function open_layer(ctx, cwd, command)
   close_modal(ctx.session_id)
   local layer = check(rex.session.new_layer{
     bounds = M.options.bounds,
@@ -494,6 +501,106 @@ local function open_modal(ctx, mode)
     layout = { block = { flavor = SHELL, label = "lanes", options = { command = command, cwd = cwd } } },
   })
   modals[ctx.session_id] = layer.layer_id
+end
+
+local function open_modal(ctx, mode)
+  local cwd = repo_cwd(ctx)
+  open_layer(ctx, cwd, script_command(mode, ctx.client_id or "", mode == "new" and agent_args() or {}))
+end
+
+-- Runs the script on the pane's machine, without a window. Returns its output.
+local function run_script(cwd, mode, args)
+  local r = check(rex.exec.session(script_command(mode, "", args), { cwd = cwd, timeout = 20 }))
+  if r.timed_out then fail(mode .. " took too long") end
+  if not r.ok then fail(trim(r.output)) end
+  return trim(r.output)
+end
+
+-- The answer, or nil when the person cancelled.
+local function ask(prompt)
+  local answer, why, detail = rex.ui.pick(prompt)
+  if answer == nil and why ~= "cancelled" then fail("can't ask in the command palette: " .. (detail or why)) end
+  return answer
+end
+
+-- rex.ui.pick refuses a longer list.
+local MAX_ITEMS = 2000
+
+local function pick_name(choices)
+  local items = {}
+  local function add(choice, item)
+    if not choice.hidden and #items < MAX_ITEMS then
+      item.id = choice.name
+      items[#items + 1] = item
+    end
+  end
+  for _, w in ipairs(choices.worktrees) do
+    add(w, { subtitle = w.shown_path, icon = "folder", detail = w.changed and "uncommitted changes" or nil })
+  end
+  for _, b in ipairs(choices.branches) do
+    add(b, { subtitle = b.subject, icon = "branch", detail = b.age })
+  end
+  local answer = ask{
+    title       = "New worktree from " .. choices.base,
+    placeholder = "Pick a worktree or branch, or type a new branch",
+    items       = items,
+    allow_other = true,
+  }
+  return type(answer) == "table" and trim(answer.text) or answer
+end
+
+-- The agent's command, "" for none, or nil when the person cancelled.
+local function pick_agent(choices, title)
+  local items = {}
+  for i, agent in ipairs(choices.agents) do
+    items[i] = { id = tostring(i), title = agent, icon = "code" }
+  end
+  items[#items + 1] = { id = "none", title = "Terminal only", icon = "terminal" }
+  local id = ask{ title = title, placeholder = "Pick an agent", items = items }
+  return id and (choices.agents[tonumber(id)] or "")
+end
+
+local function named(list, name)
+  for _, choice in ipairs(list) do
+    if choice.name == name then return choice end
+  end
+end
+
+local function open_worktree(cwd, choices, worktree)
+  local args = { worktree.path, worktree.name, choices.main, choices.repo }
+  local opened = check(rex.json.decode(run_script(cwd, "open", args)))
+  if opened.needs_agent then
+    local agent = pick_agent(choices, "Open " .. worktree.name .. " with")
+    if agent == nil then return end
+    args[#args + 1] = agent
+    opened = check(rex.json.decode(run_script(cwd, "open", args)))
+  end
+  show(opened.session_id, opened.window_id)
+end
+
+local KIND_TITLES = {
+  ["local"] = "New worktree on existing branch %s",
+  remote    = "New worktree tracking remote branch %s",
+  new       = "Create branch %s from %s",
+}
+
+-- Prototype: lanes_new with Rex's own picker. A terminal opens only to show wt
+-- and its hooks.
+local function new_native(ctx)
+  if rex.ui == nil then fail("this Rex has no rex.ui; update Rex") end
+  local cwd = repo_cwd(ctx)
+  local choices = check(rex.json.decode(run_script(cwd, "choices", agent_args())))
+  local name = pick_name(choices)
+  if name == nil or name == "" then return end
+
+  local worktree = named(choices.worktrees, name)
+  if worktree then return open_worktree(cwd, choices, worktree) end
+
+  local kind = named(choices.branches, name) and "local" or run_script(cwd, "kind", { name })
+  if KIND_TITLES[kind] == nil then fail("not a valid branch name: " .. name) end
+  local agent = pick_agent(choices, KIND_TITLES[kind]:format(name, choices.base))
+  if agent == nil then return end
+  open_layer(ctx, cwd, script_command("create", ctx.client_id or "", { name, choices.base, agent }))
 end
 
 -- nil when the options are fine, else the first mistake.
@@ -585,6 +692,15 @@ function M.setup(opts)
   }
 
   rex.action{
+    name        = "lanes_new_native",
+    title       = "Lanes: New Worktree (Native Picker)…",
+    description = "Prototype of New Worktree that asks in the command palette.",
+    category    = "Lanes",
+    keywords    = "git worktree branch create new worktrunk wt agent",
+    run = new_native,
+  }
+
+  rex.action{
     name        = "lanes_remove",
     title       = "Lanes: Remove Worktree…",
     description = "Remove a worktree of the repo in the focused pane and close its session or tab.",
@@ -605,8 +721,8 @@ function M.session_actions(config)
   rex.action{
     name  = "lanes_open",
     title = "Lanes: Open Session or Tab",
-    args  = { path = "string", branch = "string", main = "string", repo = "string?", agent = "string?" },
-    run = function(ctx, args) return M.open(ctx, args.path, args.branch, args.main, args.repo, args.agent) end,
+    args  = { path = "string", branch = "string", main = "string", repo = "string?", agent = "string?", quiet = "boolean?" },
+    run = function(ctx, args) return M.open(ctx, args.path, args.branch, args.main, args.repo, args.agent, args.quiet) end,
   }
 
   rex.action{

@@ -9,6 +9,13 @@
 #   new CLIENT BUNDLE rex             pick or type a branch, pick an agent, create
 #   new CLIENT BUNDLE list AGENT...   or open its session or tab
 #   remove CLIENT BUNDLE              pick a worktree, `wt remove` it, close its session or tab
+#   create CLIENT BUNDLE NAME BASE AGENT   create the worktree of a branch, open its session or tab
+#
+# lanes_new_native runs these without a window, and reads what they print:
+#
+#   choices CLIENT BUNDLE rex | list AGENT...   worktrees, branches and agents, as JSON
+#   kind CLIENT BUNDLE NAME                     what branch_kind says
+#   open CLIENT BUNDLE PATH NAME MAIN REPO [AGENT]   the result of lanes_open
 #
 # CLIENT is the Rex client that opened the modal, or "" if it is not known.
 # BUNDLE is Lua that defines lanes_open and lanes_close (see init.lua). They run
@@ -23,6 +30,11 @@ set -uo pipefail
 
 dim()  { printf '\033[2m%s\033[0m\n' "$*"; }
 hold() { printf '\n\033[31m%s\033[0m\n\033[2mpress any key to close\033[0m' "$*"; read -rsn1; exit 1; }
+
+# Nobody can press a key in a terminal without a window.
+case ${1-} in
+  choices | kind | open) hold() { printf '%s\n' "$*"; exit 1; } ;;
+esac
 
 for tool in wt fzf jq git rex; do
   command -v "$tool" >/dev/null 2>&1 || hold "$tool not found on PATH"
@@ -87,6 +99,33 @@ pick_agent() {
   printf '%s' "${choice%%$'\t'*}"
 }
 
+choices() {
+  local list base branches
+  list=$(command wt list --format=json 2>/dev/null) || hold "wt list failed"
+  base=$(base_ref)
+  branches=$(git for-each-ref refs/heads --sort=-committerdate \
+    --format='%(refname:lstrip=2)%09%(worktreepath)%09%(committerdate:relative)%09%(subject)')
+  jq -nc --arg home "$HOME" --arg schema "$WT_SCHEMA" --arg base "$base" --argjson list "$list" \
+    --arg branches "$branches" --arg agents "$(agents)" '
+    if ($list.schema | tostring) != $schema then error("unexpected wt list schema") else . end
+    | ($list.repo.default_branch // "") as $default
+    | [$list.items[] | select(.worktree != null and .branch != null)] as $worktrees
+    | {
+        base: $base,
+        repo: ($list.repo.forge.name // ""),
+        main: ([$worktrees[] | select(.worktree.main) | .worktree.path][0] // ""),
+        worktrees: [$worktrees[] | {
+          name: .branch, path: .worktree.path, hidden: (.branch == $default),
+          shown_path: (.worktree.path | if startswith($home + "/") then "~" + .[($home | length):] else . end),
+          changed: ([.worktree.changes | .staged, .modified, .untracked, .renamed, .deleted, .conflicted] | any)
+        }],
+        branches: [$branches | split("\n")[] | split("\t") | select(.[1] == "") | {
+          name: .[0], age: .[2], subject: (.[3:] | join(" ")), hidden: (.[0] == $default)
+        }],
+        agents: ($agents | split("\n") | map(select(. != "")))
+      }' 2>&1 || exit 1
+}
+
 # Opens the session or tab for a worktree. Without an agent, a missing one comes
 # back as needs_agent: ask for one, then try again with it ("" = none).
 open_session() {
@@ -101,16 +140,41 @@ If the session is in the sidebar, turn on Rex → Settings → Rex Server → Re
   fi
 }
 
+# A new branch builds on what the focused pane has checked out: its branch,
+# or its commit on a detached HEAD. This shell runs in that pane's directory.
+base_ref() {
+  local base
+  base=$(git branch --show-current)
+  [[ -n $base ]] || base=$(git rev-parse HEAD) || return 1
+  printf '%s' "$base"
+}
+
+# Creates the worktree of a branch and opens its session or tab.
+create() {
+  local name=$1 base=$2 agent=$3 out path
+  # wt checks out a branch that exists here or on a remote, and makes a
+  # tracking branch for a remote one.
+  local switch_args=("$name" --no-cd --format=json)
+  [[ $(branch_kind "$name") == new ]] && switch_args+=(--create --base "$base")
+
+  # Hooks run here, where their output is visible: wt prints them on stderr
+  # and only the JSON result on stdout. --no-cd: this shell is not the one
+  # that will live in the worktree.
+  dim "wt switch ${switch_args[*]}"
+  out=$(command wt switch "${switch_args[@]}") \
+    || hold "wt switch failed (see above)"
+  path=$(jq -r '.path // empty' <<<"$out")
+  [[ -n $path ]] || hold "WorkTrunk reported no worktree for $name"
+  open_session "$path" "$name" "$agent"
+}
+
 new() {
-  local version_problem out name path kind agent base
+  local version_problem name path agent base
   version_problem=$(fzf_version_problem)
   [[ -z $version_problem ]] || hold "$version_problem"
   load
 
-  # A new branch builds on what the focused pane has checked out: its branch,
-  # or its commit on a detached HEAD. This shell runs in that pane's directory.
-  base=$(git branch --show-current)
-  [[ -n $base ]] || base=$(git rev-parse HEAD) || hold "Can't tell which commit to branch from"
+  base=$(base_ref) || hold "Can't tell which commit to branch from"
 
   name=$(pick_branch "$base" "$WORKTREES" "$DEFAULT_BRANCH") || exit 0
 
@@ -122,24 +186,9 @@ new() {
     return
   fi
 
-  kind=$(branch_kind "$name")
-  [[ $kind == invalid ]] && hold "Not a valid branch name: $name"
+  [[ $(branch_kind "$name") == invalid ]] && hold "Not a valid branch name: $name"
   agent=$(pick_agent "$name") || exit 0
-
-  # wt checks out a branch that exists here or on a remote, and makes a
-  # tracking branch for a remote one.
-  local switch_args=("$name" --no-cd --format=json)
-  [[ $kind == new ]] && switch_args+=(--create --base "$base")
-
-  # Hooks run here, where their output is visible: wt prints them on stderr
-  # and only the JSON result on stdout. --no-cd: this shell is not the one
-  # that will live in the worktree.
-  dim "wt switch ${switch_args[*]}"
-  out=$(command wt switch "${switch_args[@]}") \
-    || hold "wt switch failed (see above)"
-  path=$(jq -r '.path // empty' <<<"$out")
-  [[ -n $path ]] || hold "WorkTrunk reported no worktree for $name"
-  open_session "$path" "$name" "$agent"
+  create "$name" "$base" "$agent"
 }
 
 remove() {
@@ -179,11 +228,20 @@ CLIENT=${2-} BUNDLE=${3-}
 if [[ -n $CLIENT ]] && ! rex client inspect "$CLIENT" >/dev/null 2>&1; then CLIENT=; fi
 
 case ${1-} in
-  new)
+  new | choices)
+    mode=$1
     AGENT_SOURCE=${4-rex}
     shift $(($# < 4 ? $# : 4))
     AGENT_LIST=("$@")
-    new ;;
+    "$mode" ;;
   remove) remove ;;
+  create)
+    load
+    create "$4" "$5" "$6" ;;
+  kind) branch_kind "$4" ;;
+  open)
+    args=(lanes_open "path=$4" "branch=$5" "main=$6" "repo=$7" quiet=true)
+    [[ $# -gt 7 ]] && args+=("agent=$8")
+    rexdo "${args[@]}" ;;
   *) hold "usage: new CLIENT BUNDLE rex | new CLIENT BUNDLE list AGENT... | remove CLIENT BUNDLE" ;;
 esac
