@@ -104,14 +104,21 @@ choices() {
   list=$(command wt list --format=json 2>/dev/null) || hold "wt list failed"
   base=$(base_ref)
   branches=$(git for-each-ref refs/heads --sort=-committerdate \
-    --format='%(refname:lstrip=2)%09%(worktreepath)%09%(committerdate:relative)%09%(subject)')
+    --format='%(refname:lstrip=2)%09%(worktreepath)%09%(committerdate:unix)%09%(subject)')
   jq -nc --arg schema "$WT_SCHEMA" --arg base "$base" --argjson list "$list" \
     --arg branches "$branches" --arg agents "$(agents)" '
+    def short_age:
+      ((now - tonumber) / 60 | floor) as $minutes
+      | if $minutes < 60 then "\([$minutes, 0] | max)m"
+        elif $minutes < 1440 then "\($minutes / 60 | floor)h"
+        elif $minutes < 10080 then "\($minutes / 1440 | floor)d"
+        elif $minutes < 525600 then "\($minutes / 10080 | floor)w"
+        else "\($minutes / 525600 | floor)y" end;
     if ($list.schema | tostring) != $schema then error("unexpected wt list schema") else . end
     | ($list.repo.default_branch // "") as $default
     | [$list.items[] | select(.worktree != null and .branch != null)] as $worktrees
     | [$branches | split("\n")[] | split("\t")
-       | { name: .[0], free: (.[1] == ""), age: .[2], subject: (.[3:] | join(" ")), hidden: (.[0] == $default) }] as $refs
+       | { name: .[0], free: (.[1] == ""), age: (.[2] | short_age), subject: (.[3:] | join(" ")), hidden: (.[0] == $default) }] as $refs
     | (INDEX($refs[]; .name)) as $ref
     | {
         base: $base,

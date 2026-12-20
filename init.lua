@@ -516,13 +516,8 @@ local function run_script(cwd, mode, args)
   return trim(r.output)
 end
 
--- Rex shows the title as a tag before the field and refuses a blank one. It
--- accepts this zero-width space, so the placeholder has the field to itself.
-local NO_TITLE = "\226\128\139"
-
 -- The answer, or nil when the person cancelled.
 local function ask(prompt)
-  prompt.title = NO_TITLE
   local answer, why, detail = rex.ui.pick(prompt)
   if answer == nil and why ~= "cancelled" then fail("can't ask in the command palette: " .. (detail or why)) end
   return answer
@@ -531,8 +526,8 @@ end
 -- rex.ui.pick refuses a longer list.
 local MAX_ITEMS = 2000
 
--- The palette's width is fixed, and an item's detail takes room from its title.
--- So everything but the name goes in the subtitle.
+-- Rex shows a prompt's title as a tag before the field, so the title and the
+-- placeholder read as one sentence.
 local function pick_name(choices)
   local items = {}
   local function add(choice, item)
@@ -542,13 +537,14 @@ local function pick_name(choices)
     end
   end
   for _, w in ipairs(choices.worktrees) do
-    add(w, { subtitle = (w.changed and "modified · " or "") .. w.age .. " · " .. w.subject, icon = "folder" })
+    add(w, { subtitle = (w.changed and "modified · " or "") .. w.subject, detail = w.age })
   end
   for _, b in ipairs(choices.branches) do
-    add(b, { subtitle = b.age .. " · " .. b.subject, icon = "branch" })
+    add(b, { subtitle = "no worktree · " .. b.subject, detail = b.age })
   end
   local answer = ask{
-    placeholder = "Create a new worktree from " .. choices.base,
+    title       = "New worktree",
+    placeholder = "from " .. choices.base,
     confirm     = "New worktree with the typed name",
     items       = items,
     allow_other = true,
@@ -560,10 +556,10 @@ end
 local function pick_agent(choices, placeholder)
   local items = {}
   for i, agent in ipairs(choices.agents) do
-    items[i] = { id = tostring(i), title = agent, icon = "code" }
+    items[i] = { id = tostring(i), title = agent }
   end
-  items[#items + 1] = { id = "none", title = "Terminal only", icon = "terminal" }
-  local id = ask{ placeholder = placeholder, items = items }
+  items[#items + 1] = { id = "none", title = "Terminal only" }
+  local id = ask{ title = "Agent", placeholder = placeholder, items = items }
   return id and (choices.agents[tonumber(id)] or "")
 end
 
@@ -577,7 +573,7 @@ local function open_worktree(cwd, choices, worktree)
   local args = { worktree.path, worktree.name, choices.main, choices.repo }
   local opened = check(rex.json.decode(run_script(cwd, "open", args)))
   if opened.needs_agent then
-    local agent = pick_agent(choices, "Agent to open " .. worktree.name)
+    local agent = pick_agent(choices, "to open " .. worktree.name)
     if agent == nil then return end
     args[#args + 1] = agent
     opened = check(rex.json.decode(run_script(cwd, "open", args)))
@@ -586,9 +582,9 @@ local function open_worktree(cwd, choices, worktree)
 end
 
 local KIND_PLACEHOLDERS = {
-  ["local"] = "Agent for existing branch %s",
-  remote    = "Agent for remote branch %s",
-  new       = "Agent for new branch %s from %s",
+  ["local"] = "for existing branch %s",
+  remote    = "for remote branch %s",
+  new       = "for new branch %s",
 }
 
 -- Prototype: lanes_new with Rex's own picker. A terminal opens only to show wt
@@ -605,7 +601,7 @@ local function new_native(ctx)
 
   local kind = named(choices.branches, name) and "local" or run_script(cwd, "kind", { name })
   if KIND_PLACEHOLDERS[kind] == nil then fail("not a valid branch name: " .. name) end
-  local agent = pick_agent(choices, KIND_PLACEHOLDERS[kind]:format(name, choices.base))
+  local agent = pick_agent(choices, KIND_PLACEHOLDERS[kind]:format(name))
   if agent == nil then return end
   open_layer(ctx, cwd, script_command("create", ctx.client_id or "", { name, choices.base, agent }))
 end
