@@ -105,23 +105,24 @@ choices() {
   base=$(base_ref)
   branches=$(git for-each-ref refs/heads --sort=-committerdate \
     --format='%(refname:lstrip=2)%09%(worktreepath)%09%(committerdate:relative)%09%(subject)')
-  jq -nc --arg home "$HOME" --arg schema "$WT_SCHEMA" --arg base "$base" --argjson list "$list" \
+  jq -nc --arg schema "$WT_SCHEMA" --arg base "$base" --argjson list "$list" \
     --arg branches "$branches" --arg agents "$(agents)" '
     if ($list.schema | tostring) != $schema then error("unexpected wt list schema") else . end
     | ($list.repo.default_branch // "") as $default
     | [$list.items[] | select(.worktree != null and .branch != null)] as $worktrees
+    | [$branches | split("\n")[] | split("\t")
+       | { name: .[0], free: (.[1] == ""), age: .[2], subject: (.[3:] | join(" ")), hidden: (.[0] == $default) }] as $refs
+    | (INDEX($refs[]; .name)) as $ref
     | {
         base: $base,
         repo: ($list.repo.forge.name // ""),
         main: ([$worktrees[] | select(.worktree.main) | .worktree.path][0] // ""),
         worktrees: [$worktrees[] | {
           name: .branch, path: .worktree.path, hidden: (.branch == $default),
-          shown_path: (.worktree.path | if startswith($home + "/") then "~" + .[($home | length):] else . end),
+          age: ($ref[.branch].age // ""), subject: ($ref[.branch].subject // ""),
           changed: ([.worktree.changes | .staged, .modified, .untracked, .renamed, .deleted, .conflicted] | any)
         }],
-        branches: [$branches | split("\n")[] | split("\t") | select(.[1] == "") | {
-          name: .[0], age: .[2], subject: (.[3:] | join(" ")), hidden: (.[0] == $default)
-        }],
+        branches: [$refs[] | select(.free) | del(.free)],
         agents: ($agents | split("\n") | map(select(. != "")))
       }' 2>&1 || exit 1
 }
