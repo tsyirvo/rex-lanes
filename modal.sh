@@ -72,9 +72,9 @@ agents() {
 }
 
 choices() {
-  local list schema base branches
+  local list schema base
   git rev-parse --git-dir >/dev/null 2>&1 || hold "not a git repository: $PWD"
-  list=$(command wt list --format=json 2>/dev/null) || hold "wt list failed"
+  list=$(command wt list --branches --format=json 2>/dev/null) || hold "wt list failed"
   schema=$(jq -r '.schema // "none"' <<<"$list")
   [[ $schema == "$WT_SCHEMA" ]] \
     || hold "Lanes reads schema $WT_SCHEMA of wt list's JSON, but this wt prints schema $schema. Update Lanes or WorkTrunk."
@@ -84,41 +84,35 @@ choices() {
   base=$(git branch --show-current)
   [[ -n $base ]] || base=$(git rev-parse HEAD) || hold "Can't tell which commit to branch from"
 
-  # lstrip=2, not refname:short: a tag with the same name makes the short form
-  # heads/NAME, which is not the branch's name.
-  branches=$(git for-each-ref refs/heads --sort=-committerdate \
-    --format='%(refname:lstrip=2)%09%(worktreepath)%09%(committerdate:unix)%09%(subject)')
-
-  # On standard input, because a long list of branches doesn't fit in an argument.
-  printf '%s\n%s' "$list" "$(jq -Rs . <<<"$branches")" \
-    | jq -sc --arg base "$base" --arg agents "$(agents "$@")" '
+  jq -c --arg base "$base" --arg agents "$(agents "$@")" '
+    def commit_time: .head.committed_at | fromdateiso8601;
     def short_age:
-      ((now - tonumber) / 60 | floor) as $minutes
+      ((now - .) / 60 | floor) as $minutes
       | if $minutes < 60 then "\([$minutes, 0] | max)m"
         elif $minutes < 1440 then "\($minutes / 60 | floor)h"
         elif $minutes < 10080 then "\($minutes / 1440 | floor)d"
         elif $minutes < 525600 then "\($minutes / 10080 | floor)w"
         else "\($minutes / 525600 | floor)y" end;
     def lines: split("\n") | map(select(. != ""));
-    .[0] as $list
-    | ($list.repo.default_branch // "") as $default
-    | [.[1] | lines[] | split("\t") | {
-        name: .[0], free: (.[1] == ""), age: (.[2] | short_age),
-        subject: (.[3:] | join(" ")), hidden: (.[0] == $default)
-      }] as $branches
-    | INDEX($branches[]; .name) as $by_name
-    | {
-        base: $base,
-        repo: ($list.repo.forge.name // ""),
-        main: ([$list.items[].worktree | select(.main?) | .path][0] // ""),
-        worktrees: [$list.items[] | select(.worktree != null and .branch != null) | {
-          name: .branch, path: .worktree.path, hidden: (.branch == $default),
-          age: ($by_name[.branch].age // ""), subject: ($by_name[.branch].subject // ""),
-          changed: ([.worktree.changes | .staged, .modified, .untracked, .renamed, .deleted, .conflicted] | any)
-        }],
-        branches: [$branches[] | select(.free) | del(.free)],
-        agents: ($agents | lines)
-      }'
+    .repo.default_branch as $default
+    | def row: {
+        name: .branch,
+        hidden: (.branch == $default),
+        age: (if .head then commit_time | short_age else "" end),
+        subject: ((.head.subject // "") | gsub("\t"; " "))
+      };
+    {
+      base: $base,
+      repo: (.repo.forge.name // ""),
+      main: ([.items[].worktree | select(.main?) | .path][0] // ""),
+      worktrees: [.items[] | select(.worktree != null and .branch != null) | row + {
+        path: .worktree.path,
+        changed: ([.worktree.changes | .staged, .modified, .untracked, .renamed, .deleted, .conflicted] | any)
+      }],
+      branches: [.items[] | select(.worktree == null and .branch != null)]
+        | sort_by([-(commit_time), .branch]) | map(row),
+      agents: ($agents | lines)
+    }' <<<"$list"
 }
 
 kind() {

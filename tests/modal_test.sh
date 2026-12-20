@@ -240,6 +240,11 @@ bases_a_new_branch_on_the_focused_pane() {
   eq "$(choice .main "$REPO.other")" "$REPO" "main checkout"
 }
 
+lists_a_checkout_without_a_commit() {
+  git switch -q --orphan no-commits
+  eq "$(choice '.worktrees[0] | .name + "|" + .subject + "|" + .age')" "no-commits||"
+}
+
 finds_the_main_checkout_on_a_detached_head() {
   git switch -q --detach
   eq "$(choice .main)" "$REPO"
@@ -289,6 +294,7 @@ for name in \
   marks_a_worktree_with_uncommitted_changes \
   hides_the_default_branch_whatever_its_name \
   bases_a_new_branch_on_the_focused_pane \
+  lists_a_checkout_without_a_commit \
   finds_the_main_checkout_on_a_detached_head \
   lists_a_branch_by_its_name_when_a_tag_shares_it \
   offers_only_agents_on_path \
