@@ -80,7 +80,7 @@ local function fake_rex()
       pick = function(prompt)
         state.prompts[#state.prompts + 1] = prompt
         local answer = table.remove(state.answers, 1)
-        if answer == nil then return nil, "cancelled" end
+        if answer == nil then return nil, state.no_answer or "cancelled" end
         return answer
       end,
     },
@@ -278,6 +278,37 @@ test("cancelling a question changes nothing", function()
     eq(run("lanes_new"), nil)
     eq(#state.layers, 0, "modals")
   end
+end)
+
+test("a second press while a prompt is open does nothing", function()
+  for _, action in ipairs({ "lanes_new", "lanes_remove" }) do
+    setup({})
+    state.choices.worktrees = { choice("a") }
+    state.answers, state.no_answer = {}, "busy"
+    eq(run(action), nil)
+    eq(#state.layers, 0, "modals")
+  end
+end)
+
+test("a press that is still reading when another press asks does nothing", function()
+  setup({})
+  local read = rex.exec.session
+  rex.exec.session = function(argv, opts)
+    rex.exec.session = read
+    state.answers = {}
+    eq(run("lanes_new"), nil)
+    return read(argv, opts)
+  end
+  eq(run("lanes_new"), nil)
+  eq(#state.prompts, 1, "prompts")
+  eq(run("lanes_new"), nil)
+  eq(#state.prompts, 2, "prompts after a later press")
+end)
+
+test("a prompt that can't be shown is reported", function()
+  setup({})
+  state.answers, state.no_answer = {}, "no_client"
+  eq(run("lanes_new"), "lanes: can't ask in the command palette: no_client")
 end)
 
 test("an invalid name is refused", function()

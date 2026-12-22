@@ -42,8 +42,12 @@ for tool in wt jq git rex; do
   command -v "$tool" >/dev/null 2>&1 || hold "$tool not found on PATH"
 done
 # Linux distributions have a different program with the name rex, a Perl tool.
-# Find this problem here, before the script makes a worktree.
-rex client ls >/dev/null 2>&1 || hold "The rex on PATH ($(command -v rex)) can't reach Rex. Is it the Rex CLI?"
+# Find this problem here, before the script makes a worktree. The other modes
+# skip the check, because the person waits for them with nothing on screen.
+case $MODE in
+  open | create | remove)
+    rex client ls >/dev/null 2>&1 || hold "The rex on PATH ($(command -v rex)) can't reach Rex. Is it the Rex CLI?" ;;
+esac
 
 # A remote server knows the app by a different ID. Without -C, Rex uses the only
 # connected app.
@@ -72,19 +76,18 @@ agents() {
 }
 
 choices() {
-  local list schema base
+  local list base
   git rev-parse --git-dir >/dev/null 2>&1 || hold "not a git repository: $PWD"
+  # The agents are read while wt runs, so the palette opens sooner.
+  exec 3< <(agents "$@")
   list=$(command wt list --branches --format=json 2>/dev/null) || hold "wt list failed"
-  schema=$(jq -r '.schema // "none"' <<<"$list")
-  [[ $schema == "$WT_SCHEMA" ]] \
-    || hold "Lanes reads schema $WT_SCHEMA of wt list's JSON, but this wt prints schema $schema. Update Lanes or WorkTrunk."
 
   # A new branch builds on what the focused pane has checked out: its branch,
   # or its commit on a detached HEAD.
   base=$(git branch --show-current)
   [[ -n $base ]] || base=$(git rev-parse HEAD) || hold "Can't tell which commit to branch from"
 
-  jq -c --arg base "$base" --arg agents "$(agents "$@")" '
+  jq -c --argjson schema "$WT_SCHEMA" --arg base "$base" --arg agents "$(cat <&3)" '
     def commit_time: .head.committed_at | fromdateiso8601;
     def short_age:
       ((now - .) / 60 | floor) as $minutes
@@ -94,11 +97,15 @@ choices() {
         elif $minutes < 525600 then "\($minutes / 10080 | floor)w"
         else "\($minutes / 525600 | floor)y" end;
     def lines: split("\n") | map(select(. != ""));
-    .repo.default_branch as $default
+    if .schema != $schema then
+      "Lanes reads schema \($schema) of the JSON of wt list, but this wt prints schema \(.schema // "none"). Update Lanes or WorkTrunk.\n"
+      | halt_error(1)
+    else . end
+    | .repo.default_branch as $default
     | def row: {
         name: .branch,
-        hidden: (.branch == $default),
-        age: (if .head then commit_time | short_age else "" end),
+        hidden: (.branch == $default or .worktree.prunable != null),
+        age: (if .head.committed_at then commit_time | short_age else "" end),
         subject: ((.head.subject // "") | gsub("\t"; " "))
       };
     {

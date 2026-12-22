@@ -481,8 +481,12 @@ local function open_modal(ctx, cwd, mode, args)
   modals[ctx.session_id] = layer.layer_id
 end
 
--- What there is to pick from: see choices in modal.sh.
+local prompts_asked = 0
+
+-- What there is to pick from: see choices in modal.sh. nil when a prompt opened
+-- during the read: the key was pressed twice, and the other press asks.
 local function read_choices(cwd)
+  local asked_before = prompts_asked
   local args = { "rex" }
   if M.options.agents then
     args = { "list" }
@@ -491,13 +495,18 @@ local function read_choices(cwd)
       if agent ~= "" then args[#args + 1] = agent end
     end
   end
-  return run_json(cwd, "choices", args)
+  local choices = run_json(cwd, "choices", args)
+  return prompts_asked == asked_before and choices or nil
 end
 
--- The answer, or nil when the person cancelled.
+-- The answer, or nil when the person cancelled. Rex is busy when it already
+-- shows a prompt, usually because the key was pressed twice. That prompt stays.
 local function ask(prompt)
+  prompts_asked = prompts_asked + 1
   local answer, why, detail = rex.ui.pick(prompt)
-  if answer == nil and why ~= "cancelled" then fail("can't ask in the command palette: " .. (detail or why)) end
+  if answer == nil and why ~= "cancelled" and why ~= "busy" then
+    fail("can't ask in the command palette: " .. (detail or why))
+  end
   return answer
 end
 
@@ -589,6 +598,7 @@ local KIND_PLACEHOLDERS = {
 local function new_worktree(ctx)
   local cwd = pane_dir(ctx)
   local choices = read_choices(cwd)
+  if choices == nil then return end
   local name = pick_name(choices)
   if name == nil or name == "" then return end
 
@@ -605,6 +615,7 @@ end
 local function remove_worktree(ctx)
   local cwd = pane_dir(ctx)
   local choices = read_choices(cwd)
+  if choices == nil then return end
   local removable = {}
   for _, w in ipairs(choices.worktrees) do
     if w.path ~= choices.main then removable[#removable + 1] = w end
