@@ -270,6 +270,15 @@ offers_only_agents_on_path() {
   eq "$(jq -r '.agents | join(",")' <<<"$MODAL_OUTPUT")" "git --flag"
 }
 
+refuses_an_unknown_wt_schema() {
+  mkdir "$FAKE_DIR/bin"
+  printf '#!/bin/sh\necho "{\\"schema\\": 99}"\n' >"$FAKE_DIR/bin/wt"
+  chmod +x "$FAKE_DIR/bin/wt"
+  PATH=$FAKE_DIR/bin:$PATH run_modal "$REPO" choices list
+  eq "$MODAL_STATUS" 1 "modal status"
+  has "$MODAL_OUTPUT" "this wt prints schema 99. Update Lanes or WorkTrunk."
+}
+
 refuses_a_folder_outside_a_repository() {
   run_modal "$HOME" choices list
   eq "$MODAL_STATUS" 1 "modal status"
@@ -308,6 +317,7 @@ for name in \
   finds_the_main_checkout_on_a_detached_head \
   lists_a_branch_by_its_name_when_a_tag_shares_it \
   offers_only_agents_on_path \
+  refuses_an_unknown_wt_schema \
   refuses_a_folder_outside_a_repository \
   tells_what_a_typed_name_is
 do
