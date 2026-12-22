@@ -245,6 +245,15 @@ lists_a_checkout_without_a_commit() {
   eq "$(choice '.worktrees[0] | .name + "|" + .subject + "|" + .age')" "no-commits||"
 }
 
+offers_a_worktree_with_a_deleted_folder_only_for_removal() {
+  git worktree add -q -b gone "$REPO.gone"
+  rm -rf "$REPO.gone"
+  eq "$(choice '.worktrees[] | select(.name == "gone") | "\(.hidden)|\(.age)|\(.path)"')" "true||$REPO.gone"
+  run_modal "$REPO" remove "$REPO.gone" "$REPO"
+  eq "$MODAL_STATUS" 0 "modal status, output: $MODAL_OUTPUT"
+  eq "$(worktree_count)" 1 "worktrees"
+}
+
 finds_the_main_checkout_on_a_detached_head() {
   git switch -q --detach
   eq "$(choice .main)" "$REPO"
@@ -295,6 +304,7 @@ for name in \
   hides_the_default_branch_whatever_its_name \
   bases_a_new_branch_on_the_focused_pane \
   lists_a_checkout_without_a_commit \
+  offers_a_worktree_with_a_deleted_folder_only_for_removal \
   finds_the_main_checkout_on_a_detached_head \
   lists_a_branch_by_its_name_when_a_tag_shares_it \
   offers_only_agents_on_path \

@@ -97,8 +97,8 @@ choices() {
     .repo.default_branch as $default
     | def row: {
         name: .branch,
-        hidden: (.branch == $default),
-        age: (if .head then commit_time | short_age else "" end),
+        hidden: (.branch == $default or .worktree.prunable != null),
+        age: (if .head.committed_at then commit_time | short_age else "" end),
         subject: ((.head.subject // "") | gsub("\t"; " "))
       };
     {
