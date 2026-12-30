@@ -77,14 +77,7 @@ create() {
   eq "$MODAL_STATUS" 0 "modal status, output: $MODAL_OUTPUT"
 }
 
-# Prints what the jq filter finds in the choices.
-choice() {
-  run_modal "${2-$REPO}" choices list
-  [[ $MODAL_STATUS == 0 ]] || fail "choices: $MODAL_OUTPUT"
-  jq -r "$1" <<<"$MODAL_OUTPUT"
-}
-
-kind_of() { run_modal "$REPO" kind "$1"; echo "$MODAL_OUTPUT"; }
+kind_of() { run_modal "$REPO" target "$1" list; echo "$MODAL_OUTPUT"; }
 
 worktree_of() { echo "$REPO.${1//\//-}"; }
 head_of() { git -C "$1" rev-parse HEAD; }
@@ -166,11 +159,12 @@ opens_the_lane_with_the_chosen_agent() {
 }
 
 opening_a_worktree_prints_the_result_and_leaves_the_switch_to_init() {
-  run_modal "$REPO" open "$REPO" main "$REPO" repo
-  eq "$MODAL_OUTPUT" "{}" "output"
+  run_modal "$REPO" find "$REPO" main "$REPO" repo list git no-such-agent
+  eq "$MODAL_OUTPUT" "{}"$'\n'"git" "the result, then the agents"
   has "$(rex_calls)" "quiet=true"
   lacks "$(rex_calls)" "agent="
   run_modal "$REPO" open "$REPO" main "$REPO" repo ""
+  eq "$MODAL_OUTPUT" "{}" "output"
   has "$(rex_calls)" "agent=" "no agent chosen"
 }
 
@@ -204,85 +198,24 @@ keeps_a_worktree_with_uncommitted_changes() {
   eq "$(rex_calls)" "" "rex calls"
 }
 
-# The choices
+# What init.lua reads. tests/choices_test.lua covers what choices prints.
 
-lists_branches_without_a_worktree_newest_first() {
-  git worktree add -q -b attached "$REPO.attached"
-  GIT_COMMITTER_DATE="2020-01-01T00:00:00" commit_on a-older
-  GIT_COMMITTER_DATE="2021-01-01T00:00:00" commit_on z-newer
-  eq "$(choice '[.branches[].name] | join(",")')" z-newer,a-older "branches"
-  eq "$(choice '[.worktrees[].name] | join(",")')" main,attached "worktrees"
-}
-
-describes_a_choice_by_its_last_commit() {
-  GIT_COMMITTER_DATE="$(($(date +%s) - 3 * 86400)) +0000" commit_on three-days "a	tabbed subject"
-  eq "$(choice '.branches[0] | .age + "|" + .subject')" "3d|a tabbed subject"
-}
-
-marks_a_worktree_with_uncommitted_changes() {
+reads_the_choices() {
+  git branch idle
   git worktree add -q -b dirty "$REPO.dirty"
   echo work >"$REPO.dirty/file"
-  eq "$(choice '[.worktrees[] | select(.changed) | .name] | join(",")')" dirty
-}
-
-hides_the_default_branch_whatever_its_name() {
-  eq "$(choice '[.worktrees[] | select(.hidden) | .name] | join(",")')" main "worktrees"
-  git branch trunk
-  wt config state default-branch set trunk >/dev/null 2>&1
-  eq "$(choice '[.worktrees[], .branches[] | select(.hidden) | .name] | join(",")')" trunk "after the change"
-}
-
-bases_a_new_branch_on_the_focused_pane() {
-  git worktree add -q -b other "$REPO.other"
-  eq "$(choice .base "$REPO.other")" other "branch"
-  git -C "$REPO.other" switch -q --detach
-  eq "$(choice .base "$REPO.other")" "$(head_of "$REPO.other")" "detached HEAD"
-  eq "$(choice .main "$REPO.other")" "$REPO" "main checkout"
-}
-
-lists_a_checkout_without_a_commit() {
-  git switch -q --orphan no-commits
-  eq "$(choice '.worktrees[0] | .name + "|" + .subject + "|" + .age')" "no-commits||"
-}
-
-offers_a_worktree_with_a_deleted_folder_only_for_removal() {
-  git worktree add -q -b gone "$REPO.gone"
-  rm -rf "$REPO.gone"
-  eq "$(choice '.worktrees[] | select(.name == "gone") | "\(.hidden)|\(.age)|\(.path)"')" "true||$REPO.gone"
-  run_modal "$REPO" remove "$REPO.gone" "$REPO"
-  eq "$MODAL_STATUS" 0 "modal status, output: $MODAL_OUTPUT"
-  eq "$(worktree_count)" 1 "worktrees"
-}
-
-finds_the_main_checkout_on_a_detached_head() {
-  git switch -q --detach
-  eq "$(choice .main)" "$REPO"
-}
-
-lists_a_branch_by_its_name_when_a_tag_shares_it() {
-  commit_on shared
-  git tag shared shared
-  eq "$(choice '.branches[].name')" shared
+  run_modal "$REPO.dirty" choices changes
+  eq "$MODAL_STATUS" 0 "modal status"
+  has "$MODAL_OUTPUT" "base dirty"
+  has "$MODAL_OUTPUT" "worktree $REPO.dirty"
+  has "$MODAL_OUTPUT" "refs/heads/idle: init"
+  has "$MODAL_OUTPUT" "changed $REPO.dirty"
+  lacks "$MODAL_OUTPUT" "changed $REPO"$'\n'
 }
 
 offers_only_agents_on_path() {
-  run_modal "$REPO" choices list "git --flag" no-such-agent
-  eq "$(jq -r '.agents | join(",")' <<<"$MODAL_OUTPUT")" "git --flag"
-}
-
-refuses_an_unknown_wt_schema() {
-  mkdir "$FAKE_DIR/bin"
-  printf '#!/bin/sh\necho "{\\"schema\\": 99}"\n' >"$FAKE_DIR/bin/wt"
-  chmod +x "$FAKE_DIR/bin/wt"
-  PATH=$FAKE_DIR/bin:$PATH run_modal "$REPO" choices list
-  eq "$MODAL_STATUS" 1 "modal status"
-  has "$MODAL_OUTPUT" "this wt prints schema 99. Update Lanes or WorkTrunk."
-}
-
-refuses_a_folder_outside_a_repository() {
-  run_modal "$HOME" choices list
-  eq "$MODAL_STATUS" 1 "modal status"
-  eq "$MODAL_OUTPUT" "not a git repository: $HOME"
+  run_modal "$REPO" target fresh list "git --flag" no-such-agent
+  eq "$MODAL_OUTPUT" "new"$'\n'"git --flag"
 }
 
 tells_what_a_typed_name_is() {
@@ -307,18 +240,8 @@ for name in \
   removes_a_worktree_and_closes_its_lane \
   removes_the_selected_path_when_its_branch_moves \
   keeps_a_worktree_with_uncommitted_changes \
-  lists_branches_without_a_worktree_newest_first \
-  describes_a_choice_by_its_last_commit \
-  marks_a_worktree_with_uncommitted_changes \
-  hides_the_default_branch_whatever_its_name \
-  bases_a_new_branch_on_the_focused_pane \
-  lists_a_checkout_without_a_commit \
-  offers_a_worktree_with_a_deleted_folder_only_for_removal \
-  finds_the_main_checkout_on_a_detached_head \
-  lists_a_branch_by_its_name_when_a_tag_shares_it \
+  reads_the_choices \
   offers_only_agents_on_path \
-  refuses_an_unknown_wt_schema \
-  refuses_a_folder_outside_a_repository \
   tells_what_a_typed_name_is
 do
   test_case "$name" "$name"
