@@ -5,6 +5,7 @@
 
 package.path = "./?.lua;" .. package.path
 package.preload["lanes.layout"] = function() return require("layout") end
+package.preload["lanes.choices"] = function() return require("choices") end
 
 -- init.lua uses its own path to find its files. This path must be absolute.
 local ROOT = assert(os.getenv("PWD"), "PWD is not set")
@@ -49,6 +50,29 @@ end
 
 local state
 
+-- What `modal.sh choices` prints for state.choices.
+local function printed_choices()
+  local c, lines, at = state.choices, { "base " .. state.choices.base }, {}
+  for _, w in ipairs(c.worktrees) do at[w.path] = w end
+  local function add(path)
+    lines[#lines + 1] = "worktree " .. path
+    lines[#lines + 1] = at[path] and "branch refs/heads/" .. at[path].name or "detached"
+    at[path] = nil
+  end
+  add(c.main)
+  for _, w in ipairs(c.worktrees) do
+    if at[w.path] then add(w.path) end
+    if w.changed then lines[#lines + 1] = "changed " .. w.path end
+  end
+  for _, list in ipairs({ c.worktrees, c.branches }) do
+    for _, choice in ipairs(list) do
+      lines[#lines + 1] = "ref " .. os.time() .. " refs/heads/" .. choice.name .. ": work"
+      if choice.hidden then lines[#lines + 1] = "worktrunk.default-branch " .. choice.name end
+    end
+  end
+  return table.concat(lines, "\r\n") .. "\r\n"
+end
+
 -- A fake Rex. state holds the directory of the pane. The
 -- pane is on a remote host, so rex.exec fails on this machine.
 local function fake_rex()
@@ -57,23 +81,27 @@ local function fake_rex()
     sessions = {}, blocks = {}, panes = {}, destroyed = {}, closed_windows = {}, new_windows = {}, listed = {},
     cwd = "/srv/repo/sub", pwd = nil,
     scripts = {}, prompts = {}, outputs = {}, answers = { { text = "fresh" }, "none" }, kind = "new",
-    choices = { base = "main", repo = "", main = "/srv/repo", worktrees = {}, branches = {}, agents = { "claude" } },
+    choices = { base = "main", main = "/srv/repo", worktrees = {}, branches = {} }, agents = { "claude" },
     exec = function(argv) error("rex.exec on the wrong machine: " .. table.concat(argv, " "), 0) end,
   }
   rex = {
     action = function(a) state.actions[a.name] = a end,
     log = function(level, message) state.logs[#state.logs + 1] = level .. ": " .. message end,
     exec = setmetatable({
-      -- Runs modal.sh on the pane's machine. Its JSON is the name of a table
-      -- that rex.json.decode returns.
+      -- Runs modal.sh on the pane's machine. The JSON of an opened lane is the
+      -- name of a table that rex.json.decode returns.
       session = function(argv, opts)
         state.scripts[#state.scripts + 1] = { argv = argv, cwd = opts.cwd }
         if state.script_error then return { ok = false, output = state.script_error .. "\n" } end
         local mode = argv[5]
-        if mode == "kind" then return { ok = true, output = state.kind .. "\n" } end
-        local name = mode .. #state.scripts
-        state.outputs[name] = mode == "choices" and state.choices or table.remove(state.opened, 1)
-        return { ok = true, output = name .. "\n" }
+        if mode == "choices" then return { ok = true, output = printed_choices() } end
+        local answer = state.kind
+        if mode ~= "target" then
+          answer = mode .. #state.scripts
+          state.outputs[answer] = table.remove(state.opened, 1)
+        end
+        local agents = mode ~= "open" and state.agents or {}
+        return { ok = true, output = table.concat({ answer, unpack(agents) }, "\r\n") .. "\r\n" }
       end,
     }, { __call = function(_, argv, opts) return state.exec(argv, opts) end }),
     ui = {
@@ -158,9 +186,11 @@ local function setup(opts)
   return load_lanes().setup(opts)
 end
 
--- Runs an action. Returns the error message if the action fails.
+-- Runs an action, for the pane on the remote host unless ctx says otherwise.
+-- Returns the error message if the action fails.
 local function run(name, ctx)
-  local ok, err = pcall(state.actions[name].run, ctx or { session_id = "s0", block_id = "b1", client_id = "c1" }, {})
+  ctx = ctx or { session_id = "s0", block_id = "b1", client_id = "c1", server = "devbox" }
+  local ok, err = pcall(state.actions[name].run, ctx, {})
   return (not ok) and err or nil
 end
 
@@ -170,8 +200,10 @@ end
 
 -- Loads the bundle of the modal, as `rex do` does.
 local function load_bundle()
-  package.preload["lanes.layout"] = nil
-  package.loaded["lanes.layout"] = nil
+  for _, module in ipairs({ "lanes.layout", "lanes.choices" }) do
+    package.preload[module] = nil
+    package.loaded[module] = nil
+  end
   state.actions = {}
   -- The bundle prepends the config's package.path, which a real `rex do` starts
   -- without. Kept, it would double with each bundle the tests load.
@@ -179,6 +211,7 @@ local function load_bundle()
   assert(loadstring(modal_command()[7], "=bundle"))()
   package.path = saved_path
   package.preload["lanes.layout"] = function() return require("layout") end
+  package.preload["lanes.choices"] = function() return require("choices") end
 end
 
 local function script_args(i)
@@ -193,7 +226,7 @@ local function ids(prompt)
 end
 
 local function choice(name, extra)
-  local c = { name = name, path = "/srv/repo." .. name, age = "2d", subject = "work", hidden = false }
+  local c = { name = name, path = "/srv/repo." .. name }
   for k, v in pairs(extra or {}) do c[k] = v end
   return c
 end
@@ -214,10 +247,36 @@ end)
 test("the agents to offer are Rex's, or the configured ones", function()
   setup({})
   run("lanes_new")
-  eq(script_args(1), "choices|rex")
+  eq(script_args(2), "target|fresh|rex")
   setup({ agents = { "claude", "", "codex --full-auto" } })
   run("lanes_new")
-  eq(script_args(1), "choices|list|claude|codex --full-auto")
+  eq(script_args(2), "target|fresh|list|claude|codex --full-auto")
+end)
+
+test("for a pane on this machine, the choices are read without a session command", function()
+  setup({})
+  state.answers = {}
+  local commands = {}
+  state.exec = function(argv, opts)
+    commands[#commands + 1] = { mode = argv[5], cwd = opts.cwd }
+    return { ok = true, stdout = printed_choices(), stderr = "" }
+  end
+  eq(run("lanes_new", { session_id = "s0", block_id = "b1" }), nil)
+  eq(#state.scripts, 0, "session commands")
+  eq(commands[1].mode, "choices")
+  eq(commands[1].cwd, "/srv/repo/sub")
+  eq(state.prompts[1].placeholder, "from main")
+end)
+
+test("only removing reads which worktrees have changes", function()
+  setup({})
+  state.answers = {}
+  run("lanes_new")
+  eq(script_args(1), "choices")
+  state.choices.worktrees = { choice("a", { changed = true }) }
+  run("lanes_remove")
+  eq(script_args(2), "choices|changes")
+  eq(state.prompts[2].items[1].subtitle, "modified · work")
 end)
 
 test("a script's problem is reported, opening nothing", function()
@@ -236,13 +295,13 @@ end)
 
 test("worktrees come first, with the branches behind one row", function()
   setup({})
-  state.choices.worktrees = { choice("main", { hidden = true }), choice("a", { changed = true }) }
+  state.choices.worktrees = { choice("main", { hidden = true }), choice("a") }
   state.choices.branches = { choice("b"), choice("c") }
   state.answers = { "..branches", "c", "none" }
   state.kind = "local"
   eq(run("lanes_new"), nil)
   eq(ids(state.prompts[1]), "..branches,a")
-  eq(state.prompts[1].items[2].subtitle, "modified · work")
+  eq(state.prompts[1].items[2].subtitle, "work")
   eq(ids(state.prompts[2]), "b,c")
   eq(state.prompts[3].placeholder, "for existing branch c")
   eq(modal_command()[8], "c")
@@ -255,7 +314,7 @@ test("a worktree with a session or tab is shown without a modal", function()
   state.answers = { "a" }
   state.opened = { { session_id = "s7", window_id = "w7" } }
   eq(run("lanes_new"), nil)
-  eq(script_args(2), "open|/srv/repo.a|a|/srv/repo|")
+  eq(script_args(2), "find|/srv/repo.a|a|/srv/repo||rex")
   eq(state.queued[1][2].window_id, "w7")
   eq(#state.prompts, 1, "prompts")
   eq(#state.layers, 0, "modals")
@@ -427,7 +486,7 @@ test("a missing install file is reported once, with one prefix", function()
   local source = f:read("*a")
   f:close()
   assert(loadstring(source, "@/nonexistent/init.lua"))("lanes").setup({})
-  eq(run("lanes_new"), "lanes: init.lua, layout.lua or modal.sh is missing from /nonexistent")
+  eq(run("lanes_new"), "lanes: init.lua, layout.lua, choices.lua or modal.sh is missing from /nonexistent")
   eq(#state.layers, 0)
 end)
 

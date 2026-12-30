@@ -30,8 +30,8 @@ local function expand_home(path)
   return path
 end
 
--- What layouts and labels are made from. repo is the forge's name for it, as
--- WorkTrunk reports it, else the main checkout's folder name.
+-- What layouts and labels are made from. repo is the repo's name on its forge,
+-- else the main checkout's folder name.
 function L.describe(path, branch, main, repo)
   if repo == nil or repo == "" then repo = basename(main) end
   return {
@@ -87,7 +87,7 @@ end
 
 -- Makes the Lua script that the modal gives to `rex do`. The script defines
 -- lanes_open and lanes_close on the machine that runs it. The fields of parts:
---   init, layout: the source of init.lua and layout.lua.
+--   init, layout, choices: the source of init.lua, layout.lua and choices.lua.
 --   layouts: the source of the layouts.
 --   open: the open option, "session" or "tab".
 --   path: the package.path of the config. A layouts file can then require the
@@ -96,6 +96,7 @@ function L.bundle(parts)
   return table.concat({
     ("package.path = %q .. package.path"):format(parts.path .. ";"),
     ('package.preload["lanes.layout"] = assert(loadstring(%q, "=lanes/layout.lua"))'):format(parts.layout),
+    ('package.preload["lanes.choices"] = assert(loadstring(%q, "=lanes/choices.lua"))'):format(parts.choices),
     ('local lanes = assert(loadstring(%q, "=lanes/init.lua"))("lanes")'):format(parts.init),
     ('lanes.session_actions{ layouts = assert(loadstring(%q, "=lanes layouts"))(), open = %q }')
       :format(parts.layouts, parts.open),

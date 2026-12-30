@@ -7,9 +7,13 @@
 #
 # Without a window. init.lua reads what these print:
 #
-#   choices rex | list AGENT...          worktrees, branches and agents, as JSON
-#   kind NAME                            invalid, local, remote or new
-#   open PATH NAME MAIN REPO [AGENT]     the result of lanes_open
+#   choices [changes]                    worktrees and branches, for choices.lua
+#   target NAME AGENTS                   invalid, local, remote or new, then agents
+#   find PATH NAME MAIN REPO AGENTS      the result of lanes_open, then agents
+#   open PATH NAME MAIN REPO AGENT       the result of lanes_open
+#
+# AGENTS is `rex` or `list AGENT...`. The agents on PATH follow the first line,
+# one per line.
 #
 # In a floating terminal, which shows wt and its hooks:
 #
@@ -38,23 +42,24 @@ hold() {
   exit 1
 }
 
-for tool in wt jq git rex; do
-  command -v "$tool" >/dev/null 2>&1 || hold "$tool not found on PATH"
-done
+# choices can run with the PATH of the Rex server, which has only the system's
+# programs, so it needs nothing but git.
+if [[ $MODE != choices ]]; then
+  for tool in wt jq git rex; do
+    command -v "$tool" >/dev/null 2>&1 || hold "$tool not found on PATH"
+  done
+fi
 # Linux distributions have a different program with the name rex, a Perl tool.
 # Find this problem here, before the script makes a worktree. The other modes
 # skip the check, because the person waits for them with nothing on screen.
 case $MODE in
-  open | create | remove)
+  find | open | create | remove)
     rex client ls >/dev/null 2>&1 || hold "The rex on PATH ($(command -v rex)) can't reach Rex. Is it the Rex CLI?" ;;
 esac
 
 # A remote server knows the app by a different ID. Without -C, Rex uses the only
 # connected app.
 if [[ -n $CLIENT ]] && ! rex client inspect "$CLIENT" >/dev/null 2>&1; then CLIENT=; fi
-
-# The `wt list --format=json` layout this script reads.
-WT_SCHEMA=2
 
 # Runs an action from the bundle.
 rexdo() { rex ${CLIENT:+-C "$CLIENT"} "do" - --action "$@" <<<"$BUNDLE"; }
@@ -75,51 +80,43 @@ agents() {
   done
 }
 
-choices() {
-  local list base
-  git rev-parse --git-dir >/dev/null 2>&1 || hold "not a git repository: $PWD"
-  # The agents are read while wt runs, so the palette opens sooner.
-  exec 3< <(agents "$@")
-  list=$(command wt list --branches --format=json 2>/dev/null) || hold "wt list failed"
+# Prints a line for the path when its worktree has uncommitted changes.
+changed() {
+  local status
+  status=$(git --no-optional-locks -C "$1" status --porcelain --untracked-files=normal 2>/dev/null)
+  [[ -z $status ]] || printf 'changed %s\n' "$1"
+}
 
+all_changed() {
+  local line
+  git worktree list --porcelain | {
+    while IFS= read -r line; do
+      [[ $line == "worktree "* ]] || continue
+      changed "${line#worktree }" &
+    done
+    wait
+  }
+}
+
+# Not `wt list`: after each commit on the default branch, it compares every
+# branch with that branch again, which takes seconds. The palette waits for this.
+choices() {
+  local base
+  base=$(git branch --show-current 2>/dev/null) || hold "not a git repository: $PWD"
   # A new branch builds on what the focused pane has checked out: its branch,
   # or its commit on a detached HEAD.
-  base=$(git branch --show-current)
   [[ -n $base ]] || base=$(git rev-parse HEAD) || hold "Can't tell which commit to branch from"
+  printf 'base %s\n' "$base"
 
-  jq -c --argjson schema "$WT_SCHEMA" --arg base "$base" --arg agents "$(cat <&3)" '
-    def commit_time: .head.committed_at | fromdateiso8601;
-    def short_age:
-      ((now - .) / 60 | floor) as $minutes
-      | if $minutes < 60 then "\([$minutes, 0] | max)m"
-        elif $minutes < 1440 then "\($minutes / 60 | floor)h"
-        elif $minutes < 10080 then "\($minutes / 1440 | floor)d"
-        elif $minutes < 525600 then "\($minutes / 10080 | floor)w"
-        else "\($minutes / 525600 | floor)y" end;
-    def lines: split("\n") | map(select(. != ""));
-    if .schema != $schema then
-      "Lanes reads schema \($schema) of the JSON of wt list, but this wt prints schema \(.schema // "none"). Update Lanes or WorkTrunk.\n"
-      | halt_error(1)
-    else . end
-    | .repo.default_branch as $default
-    | def row: {
-        name: .branch,
-        hidden: (.branch == $default or .worktree.prunable != null),
-        age: (if .head.committed_at then commit_time | short_age else "" end),
-        subject: ((.head.subject // "") | gsub("\t"; " "))
-      };
-    {
-      base: $base,
-      repo: (.repo.forge.name // ""),
-      main: ([.items[].worktree | select(.main?) | .path][0] // ""),
-      worktrees: [.items[] | select(.worktree != null and .branch != null) | row + {
-        path: .worktree.path,
-        changed: ([.worktree.changes | .staged, .modified, .untracked, .renamed, .deleted, .conflicted] | any)
-      }],
-      branches: [.items[] | select(.worktree == null and .branch != null)]
-        | sort_by([-(commit_time), .branch]) | map(row),
-      agents: ($agents | lines)
-    }' <<<"$list"
+  exec 3< <(git worktree list --porcelain)
+  exec 4< <(git config --get-regexp '^(worktrunk\.default-branch|remote\.origin\.url)$')
+  exec 5< <([[ ${1-} != changes ]] || all_changed)
+  git for-each-ref --sort=refname --sort=-committerdate \
+    --format='ref %(committerdate:unix) %(refname):%(symref) %(subject)' \
+    refs/heads refs/remotes/origin/HEAD || hold "Can't list the branches"
+  cat <&3
+  cat <&4
+  cat <&5
 }
 
 kind() {
@@ -135,13 +132,25 @@ kind() {
   fi
 }
 
-# Without an agent, a missing session or tab comes back as needs_agent. init.lua
-# does the switch, which then needs no Remote Control.
-open() {
-  local args=("path=$1" "branch=$2" "main=$3" "repo=$4" quiet=true)
-  [[ $# -gt 4 ]] && args+=("agent=$5")
-  rexdo lanes_open "${args[@]}"
+target() {
+  local name=$1
+  shift
+  exec 3< <(agents "$@")
+  kind "$name"
+  cat <&3
 }
+
+# init.lua does the switch, which then needs no Remote Control.
+lane() { rexdo lanes_open "path=$1" "branch=$2" "main=$3" "repo=$4" quiet=true "${@:5}"; }
+
+# Without an agent, a missing session or tab comes back as needs_agent.
+find() {
+  exec 3< <(agents "${@:5}")
+  lane "${@:1:4}" || exit 1
+  cat <&3
+}
+
+open() { lane "${@:1:4}" "agent=$5"; }
 
 create() {
   local name=$1 base=$2 agent=$3 main=$4 repo=$5 out path
@@ -181,6 +190,6 @@ remove() {
 }
 
 case $MODE in
-  choices | kind | open | create | remove) "$MODE" "$@" ;;
+  choices | target | find | open | create | remove) "$MODE" "$@" ;;
   *) hold "unknown mode: $MODE" ;;
 esac

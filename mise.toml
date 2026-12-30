@@ -7,7 +7,7 @@ worktrunk = "0.81.0"
 
 [tasks.test]
 description = "Run the tests, the modal's with the bash macOS ships"
-run = ["lua tests/layout_test.lua", "lua tests/init_test.lua", "/bin/bash tests/modal_test.sh"]
+run = ["lua tests/layout_test.lua", "lua tests/choices_test.lua", "lua tests/init_test.lua", "/bin/bash tests/modal_test.sh"]
 
 [tasks.lint]
 description = "Check the shell scripts with shellcheck and with the bash macOS ships"

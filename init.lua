@@ -20,7 +20,9 @@
 --     - rex.exec.session, rex.session, rex.block.call and rex.call reach the
 --       pane's machine.
 --   So all the work on the repository is in modal.sh, which runs on the pane's
---   machine. These actions send it the text of that script and of a bundle (see
+--   machine. For a pane on this machine, rex.exec runs the part that reads the
+--   worktrees, because rex.exec.session adds over 100 ms before the palette opens.
+--   These actions send it the text of that script and of a bundle (see
 --   L.bundle), not file paths. A remote host needs no copy of Lanes.
 --
 --   modal.sh runs the bundle with `rex do` on the pane's machine. lanes_open
@@ -44,6 +46,7 @@
 -- IDs survive server restarts.
 
 local L = require((... or "lanes") .. ".layout")
+local C = require((... or "lanes") .. ".choices")
 
 local M = {}
 
@@ -446,10 +449,12 @@ local function close_modal(session_id)
   end
 end
 
-local function pane_dir(ctx)
+-- Where the focused pane is. remote is true when that is another machine.
+local function focused_pane(ctx)
   if setup_error then fail(setup_error) end
   if rex.ui == nil then fail("this version of Rex can't ask in the command palette; update Rex") end
-  return pane_cwd(ctx.block_id) or fail("can't tell which repo the focused pane is in")
+  local cwd = pane_cwd(ctx.block_id) or fail("can't tell which repo the focused pane is in")
+  return { cwd = cwd, remote = ctx.server ~= nil }
 end
 
 local function script_command(mode, client_id, args)
@@ -458,16 +463,34 @@ local function script_command(mode, client_id, args)
   return command
 end
 
--- Runs modal.sh on the pane's machine, without a window. Returns its output.
-local function run_script(cwd, mode, args)
-  local r = check(rex.exec.session(script_command(mode, "", args), { cwd = cwd, timeout = 20 }))
-  if r.timed_out then fail(mode .. " took too long") end
-  if not r.ok then fail(trim(r.output)) end
-  return trim(r.output)
+local function script_output(mode, result, output)
+  if result.timed_out then fail(mode .. " took too long") end
+  if not result.ok then fail(trim(output)) end
+  return trim(output)
 end
 
-local function run_json(cwd, mode, args)
-  return check(rex.json.decode(run_script(cwd, mode, args)))
+-- Runs modal.sh on the pane's machine, without a window, with the PATH of the
+-- person's shell. Returns its output.
+local function run_script(cwd, mode, args)
+  local r = check(rex.exec.session(script_command(mode, "", args), { cwd = cwd, timeout = 20 }))
+  return script_output(mode, r, r.output)
+end
+
+-- Runs a mode that prints an answer, then the agents to offer.
+local function ask_script(cwd, mode, args)
+  local command = { unpack(args) }
+  if M.options.agents then
+    command[#command + 1] = "list"
+    for _, agent in ipairs(M.options.agents) do
+      -- "" meant "no agent" in older setups. Lanes always offers that.
+      if agent ~= "" then command[#command + 1] = agent end
+    end
+  else
+    command[#command + 1] = "rex"
+  end
+  local lines = {}
+  for line in run_script(cwd, mode, command):gmatch("[^\r\n]+") do lines[#lines + 1] = line end
+  return table.remove(lines, 1), lines
 end
 
 local function open_modal(ctx, cwd, mode, args)
@@ -483,20 +506,20 @@ end
 
 local prompts_asked = 0
 
--- What there is to pick from: see choices in modal.sh. nil when a prompt opened
--- during the read: the key was pressed twice, and the other press asks.
-local function read_choices(cwd)
+-- What there is to pick from: see choices.lua. args is { "changes" } to know
+-- which worktrees have uncommitted changes, which takes longer. nil when a
+-- prompt opened during the read: the key was pressed twice, and the other press
+-- asks.
+local function read_choices(pane, args)
   local asked_before = prompts_asked
-  local args = { "rex" }
-  if M.options.agents then
-    args = { "list" }
-    for _, agent in ipairs(M.options.agents) do
-      -- "" meant "no agent" in older setups. Lanes always offers that.
-      if agent ~= "" then args[#args + 1] = agent end
-    end
+  local output
+  if pane.remote then
+    output = run_script(pane.cwd, "choices", args)
+  else
+    local r = check(rex.exec(script_command("choices", "", args), { cwd = pane.cwd, timeout = 20 }))
+    output = script_output("choices", r, r.stdout)
   end
-  local choices = run_json(cwd, "choices", args)
-  return prompts_asked == asked_before and choices or nil
+  return prompts_asked == asked_before and C.parse(output, os.time()) or nil
 end
 
 -- The answer, or nil when the person cancelled. Rex is busy when it already
@@ -561,14 +584,14 @@ local function pick_name(choices)
 end
 
 -- The agent's command, "" for none, or nil when the person cancelled.
-local function pick_agent(choices, placeholder)
+local function pick_agent(agents, placeholder)
   local items = {}
-  for i, agent in ipairs(choices.agents) do
+  for i, agent in ipairs(agents) do
     items[i] = { id = tostring(i), title = agent }
   end
   items[#items + 1] = { id = "none", title = "Terminal only" }
   local id = ask{ title = "Agent", placeholder = placeholder, items = items }
-  return id and (choices.agents[tonumber(id)] or "")
+  return id and (agents[tonumber(id)] or "")
 end
 
 local function named(list, name)
@@ -579,12 +602,13 @@ end
 
 local function open_worktree(cwd, choices, worktree)
   local args = { worktree.path, worktree.name, choices.main, choices.repo }
-  local opened = run_json(cwd, "open", args)
+  local found, agents = ask_script(cwd, "find", args)
+  local opened = check(rex.json.decode(found))
   if opened.needs_agent then
-    local agent = pick_agent(choices, "to open " .. worktree.name)
+    local agent = pick_agent(agents, "to open " .. worktree.name)
     if agent == nil then return end
     args[#args + 1] = agent
-    opened = run_json(cwd, "open", args)
+    opened = check(rex.json.decode(run_script(cwd, "open", args)))
   end
   show(opened.session_id, opened.window_id)
 end
@@ -596,25 +620,26 @@ local KIND_PLACEHOLDERS = {
 }
 
 local function new_worktree(ctx)
-  local cwd = pane_dir(ctx)
-  local choices = read_choices(cwd)
+  local pane = focused_pane(ctx)
+  local choices = read_choices(pane, {})
   if choices == nil then return end
   local name = pick_name(choices)
   if name == nil or name == "" then return end
 
   local worktree = named(choices.worktrees, name)
-  if worktree then return open_worktree(cwd, choices, worktree) end
+  if worktree then return open_worktree(pane.cwd, choices, worktree) end
 
-  local placeholder = KIND_PLACEHOLDERS[run_script(cwd, "kind", { name })]
+  local kind, agents = ask_script(pane.cwd, "target", { name })
+  local placeholder = KIND_PLACEHOLDERS[kind]
   if placeholder == nil then fail("not a valid branch name: " .. name) end
-  local agent = pick_agent(choices, placeholder:format(name))
+  local agent = pick_agent(agents, placeholder:format(name))
   if agent == nil then return end
-  open_modal(ctx, cwd, "create", { name, choices.base, agent, choices.main, choices.repo })
+  open_modal(ctx, pane.cwd, "create", { name, choices.base, agent, choices.main, choices.repo })
 end
 
 local function remove_worktree(ctx)
-  local cwd = pane_dir(ctx)
-  local choices = read_choices(cwd)
+  local pane = focused_pane(ctx)
+  local choices = read_choices(pane, { "changes" })
   if choices == nil then return end
   local removable = {}
   for _, w in ipairs(choices.worktrees) do
@@ -624,7 +649,7 @@ local function remove_worktree(ctx)
 
   local name = ask{ title = "Remove worktree", placeholder = "unmerged branches are kept", items = rows(removable) }
   if name == nil then return end
-  open_modal(ctx, cwd, "remove", { named(removable, name).path, choices.main })
+  open_modal(ctx, pane.cwd, "remove", { named(removable, name).path, choices.main })
 end
 
 -- nil when the options are fine, else the first mistake.
@@ -687,11 +712,15 @@ local function prepare()
   if layouts == nil then return "fix the setup in init.lua: " .. err end
   local dir = install_dir()
   local init, layout = read_file(dir .. "/init.lua"), read_file(dir .. "/layout.lua")
+  local choices = read_file(dir .. "/choices.lua")
   modal_text = read_file(dir .. "/modal.sh")
-  if not (init and layout and modal_text) then
-    return "init.lua, layout.lua or modal.sh is missing from " .. dir
+  if not (init and layout and choices and modal_text) then
+    return "init.lua, layout.lua, choices.lua or modal.sh is missing from " .. dir
   end
-  bundle_text = L.bundle{ init = init, layout = layout, layouts = layouts, open = M.options.open, path = package.path }
+  bundle_text = L.bundle{
+    init = init, layout = layout, choices = choices,
+    layouts = layouts, open = M.options.open, path = package.path,
+  }
 end
 
 function M.setup(opts)
