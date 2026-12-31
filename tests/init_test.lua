@@ -208,7 +208,7 @@ local function load_bundle()
   -- The bundle prepends the config's package.path, which a real `rex do` starts
   -- without. Kept, it would double with each bundle the tests load.
   local saved_path = package.path
-  assert(loadstring(modal_command()[7], "=bundle"))()
+  assert(loadstring(modal_command()[6], "=bundle"))()
   package.path = saved_path
   package.preload["lanes.layout"] = function() return require("layout") end
   package.preload["lanes.choices"] = function() return require("choices") end
@@ -216,7 +216,7 @@ end
 
 local function script_args(i)
   local argv = state.scripts[i].argv
-  return table.concat({ argv[5], unpack(argv, 8) }, "|")
+  return table.concat({ argv[5], unpack(argv, 7) }, "|")
 end
 
 local function ids(prompt)
@@ -239,8 +239,7 @@ test("a new branch opens the modal, with the text of modal.sh, not a path", func
   eq(command[1], "bash")
   eq(command[2], "-c")
   has(command[3], "The part of Lanes that runs on the pane's machine")
-  eq(command[6], "c1")
-  eq(table.concat({ command[5], unpack(command, 8) }, "|"), "create|fresh|main|claude|/srv/repo|")
+  eq(table.concat({ command[5], unpack(command, 7) }, "|"), "create|fresh|main|claude|/srv/repo|")
   eq(state.layers[1].layout.block.options.cwd, "/srv/repo/sub", "the pane's directory")
 end)
 
@@ -304,8 +303,8 @@ test("worktrees come first, with the branches behind one row", function()
   eq(state.prompts[1].items[2].subtitle, "work")
   eq(ids(state.prompts[2]), "b,c")
   eq(state.prompts[3].placeholder, "for existing branch c")
-  eq(modal_command()[8], "c")
-  eq(modal_command()[10], "", "terminal only")
+  eq(modal_command()[7], "c")
+  eq(modal_command()[9], "", "terminal only")
 end)
 
 test("a worktree with a session or tab is shown without a modal", function()
@@ -387,7 +386,7 @@ test("removing offers every worktree but the main checkout", function()
   eq(run("lanes_remove"), nil)
   eq(ids(state.prompts[1]), "main,a")
   local command = modal_command()
-  eq(table.concat({ command[5], unpack(command, 8) }, "|"), "remove|/srv/repo.a|/srv/repo")
+  eq(table.concat({ command[5], unpack(command, 7) }, "|"), "remove|/srv/repo.a|/srv/repo")
 end)
 
 test("remove uses all 2,000 palette rows for worktrees", function()
@@ -706,9 +705,7 @@ test("in tab mode, a new worktree opens as a tab in the modal's session", functi
   eq(args.session_id, "s0")
   eq(args.window_label, "feat")
   eq(args.layout[2].block.options.initial_input, "claude\n", "the default tab's agent pane")
-  local session_id, window_id = shown()
-  eq(session_id, "s0")
-  eq(window_id, "new1")
+  eq(#state.queued, 0, "selects: the new tab is on screen already")
   eq(state.saved[WORKTREE].session_id, "s0")
   eq(state.saved[WORKTREE].window_id, "new1")
 end)
