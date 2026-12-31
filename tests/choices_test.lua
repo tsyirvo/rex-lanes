@@ -65,7 +65,7 @@ end
 -- What the script prints, run with the few programs a Rex server has on PATH.
 local function read(from, args)
   return shell(ENV .. "script=$(cat " .. ROOT .. "/modal.sh); cd " .. (from or REPO)
-    .. " && PATH=/usr/bin:/bin /bin/bash -c \"$script\" lanes choices '' '' " .. (args or ""))
+    .. " && PATH=/usr/bin:/bin /bin/bash -c \"$script\" lanes choices '' " .. (args or ""))
 end
 
 local function choices(from, args)

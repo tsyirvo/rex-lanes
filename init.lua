@@ -30,14 +30,14 @@
 --   file, because the worktree and its sessions are on that machine. Each
 --   machine has its own state file.
 --
---   The modal gets the client that opened it and passes it to `rex -C`. The
---   switch then occurs in that app, not in another connected app. A remote
---   server knows that app by a different ID. In that case the modal omits -C,
---   and Rex uses the only connected app.
+--   The modal asks Rex which app shows it, and passes that app to `rex -C`. The
+--   switch then occurs in that app, not in another connected app. ctx.client_id
+--   can't tell: a remote server knows the app by a different ID.
 --
 --   Switching the app to another session from the modal needs Remote Control
 --   (Rex → Settings → Rex Server). Without it the session is still created,
---   and the modal says how to reach it.
+--   and the modal says how to reach it. A new tab opens in the session on
+--   screen, active, so it needs no switch.
 --
 -- Layouts (see layout.lua and layouts.example.lua) pick the tabs and panes per
 -- repo. A worktree's session is labelled {repo}/{branch} and its tab {branch},
@@ -369,7 +369,8 @@ local function open_lane(ctx, args)
     lane, window_id = create(wt, args.agent, ctx.session_id)
     remember(wt.path, lane)
   end
-  if not args.quiet then show(lane.session_id, window_id) end
+  local on_screen = created and lane.session_id == ctx.session_id
+  if not args.quiet and not on_screen then show(lane.session_id, window_id) end
   return { session_id = lane.session_id, window_id = window_id, created = created }
 end
 
@@ -457,8 +458,8 @@ local function focused_pane(ctx)
   return { cwd = cwd, remote = ctx.server ~= nil }
 end
 
-local function script_command(mode, client_id, args)
-  local command = { "bash", "-c", modal_text, "lanes", mode, client_id, bundle_text }
+local function script_command(mode, args)
+  local command = { "bash", "-c", modal_text, "lanes", mode, bundle_text }
   for _, arg in ipairs(args) do command[#command + 1] = arg end
   return command
 end
@@ -472,7 +473,7 @@ end
 -- Runs modal.sh on the pane's machine, without a window, with the PATH of the
 -- person's shell. Returns its output.
 local function run_script(cwd, mode, args)
-  local r = check(rex.exec.session(script_command(mode, "", args), { cwd = cwd, timeout = 20 }))
+  local r = check(rex.exec.session(script_command(mode, args), { cwd = cwd, timeout = 20 }))
   return script_output(mode, r, r.output)
 end
 
@@ -495,7 +496,7 @@ end
 
 local function open_modal(ctx, cwd, mode, args)
   close_modal(ctx.session_id)
-  local command = script_command(mode, ctx.client_id or "", args)
+  local command = script_command(mode, args)
   local layer = check(rex.session.new_layer{
     bounds = M.options.bounds,
     focus  = true,
@@ -516,7 +517,7 @@ local function read_choices(pane, args)
   if pane.remote then
     output = run_script(pane.cwd, "choices", args)
   else
-    local r = check(rex.exec(script_command("choices", "", args), { cwd = pane.cwd, timeout = 20 }))
+    local r = check(rex.exec(script_command("choices", args), { cwd = pane.cwd, timeout = 20 }))
     output = script_output("choices", r, r.stdout)
   end
   return prompts_asked == asked_before and C.parse(output, os.time()) or nil

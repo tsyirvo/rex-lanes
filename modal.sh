@@ -3,7 +3,7 @@
 # The part of Lanes that runs on the pane's machine, in the pane's directory.
 # init.lua gives the text of this file to bash -c, so a remote host needs no copy:
 #
-#   bash -c "$(cat modal.sh)" lanes MODE CLIENT BUNDLE [ARG...]
+#   bash -c "$(cat modal.sh)" lanes MODE BUNDLE [ARG...]
 #
 # Without a window. init.lua reads what these print:
 #
@@ -20,16 +20,16 @@
 #   create NAME BASE AGENT MAIN REPO     create a worktree, open its session or tab
 #   remove PATH MAIN                     remove a worktree, close its session or tab
 #
-# CLIENT is the Rex client that opened the modal, or "" if it is not known.
 # BUNDLE is Lua that defines lanes_open and lanes_close (see init.lua). They run
-# on this machine with `rex do`, and they switch that client to the session or tab.
+# on this machine with `rex do`, and they switch the app that shows the modal to
+# the session or tab.
 #
 # Kept to bash 3.2, the one macOS ships: an empty array is never expanded.
 
 set -uo pipefail
 
-MODE=${1-} CLIENT=${2-} BUNDLE=${3-}
-shift $(($# < 3 ? $# : 3))
+MODE=${1-} BUNDLE=${2-}
+shift $(($# < 2 ? $# : 2))
 
 dim() { printf '\033[2m%s\033[0m\n' "$*"; }
 
@@ -57,12 +57,18 @@ case $MODE in
     rex client ls >/dev/null 2>&1 || hold "The rex on PATH ($(command -v rex)) can't reach Rex. Is it the Rex CLI?" ;;
 esac
 
-# A remote server knows the app by a different ID. Without -C, Rex uses the only
-# connected app.
-if [[ -n $CLIENT ]] && ! rex client inspect "$CLIENT" >/dev/null 2>&1; then CLIENT=; fi
-
 # Runs an action from the bundle.
-rexdo() { rex ${CLIENT:+-C "$CLIENT"} "do" - --action "$@" <<<"$BUNDLE"; }
+rexdo() { rex "do" - --action "$@" <<<"$BUNDLE"; }
+
+# The same, for the app that shows the modal. Each server gives an app a
+# different ID, so init.lua can't pass one that a remote server knows. Without
+# -C, Rex refuses to choose when two apps are connected, such as the remote
+# machine's own app and the one in use.
+rexdo_here() {
+  local app
+  app=$(rex block inspect "${REX_BLOCK-}" --json 2>/dev/null | jq -r '.block.owner // empty')
+  rex ${app:+-C "$app"} "do" - --action "$@" <<<"$BUNDLE"
+}
 
 # The agent commands to offer, one per line: the agents Rex supports (rex), or
 # the given commands (list), each only when its program is on PATH. Rex names an
@@ -167,7 +173,7 @@ create() {
     || hold "wt switch failed (see above)"
   path=$(jq -r '.path // empty' <<<"$out")
   [[ -n $path ]] || hold "WorkTrunk reported no worktree for $name"
-  rexdo lanes_open "path=$path" "branch=$name" "main=$main" "repo=$repo" "agent=$agent" >/dev/null \
+  rexdo_here lanes_open "path=$path" "branch=$name" "main=$main" "repo=$repo" "agent=$agent" >/dev/null \
     || hold "Could not switch to the session or tab for $name (see above).
 If the session is in the sidebar, turn on Rex → Settings → Rex Server → Remote Control to switch to it automatically."
 }
@@ -185,7 +191,7 @@ remove() {
   printf '\n\033[32m✓ Removed %s\033[0m\n' "$path"
   sleep 1
 
-  rexdo lanes_close "path=$path" "main=$main" >/dev/null \
+  rexdo_here lanes_close "path=$path" "main=$main" >/dev/null \
     || hold "Removed $path, but could not close its Rex session or tab"
 }
 

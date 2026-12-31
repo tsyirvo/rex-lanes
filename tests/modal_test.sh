@@ -26,7 +26,8 @@ mkdir -p "$HOME" "$WORK/bin"
 cat >"$WORK/bin/rex" <<'FAKE'
 #!/usr/bin/env bash
 case "$1 ${2-}" in
-  "client ls"|"client inspect") exit 0 ;;
+  "client ls") exit 0 ;;
+  "block inspect") [[ $3 == "$REX_BLOCK" ]] && printf '{"block":{"owner":%s}}\n' "$FAKE_OWNER"; exit 0 ;;
   "skill status") echo '{}'; exit 0 ;;
 esac
 cat >/dev/null
@@ -34,7 +35,7 @@ echo "$*" >>"$FAKE_DIR/rex.log"
 echo '{}'
 FAKE
 chmod +x "$WORK/bin/rex"
-export PATH=$WORK/bin:$PATH
+export PATH=$WORK/bin:$PATH REX_BLOCK=block:modal FAKE_OWNER='"client:app"'
 
 passed=0 failed=0 sequence=0
 
@@ -66,7 +67,7 @@ run_modal() {
   local from=$1 mode=$2
   shift 2
   MODAL_OUTPUT=$(cd "$from" && "$BASH" -c "$(cat "$ROOT/modal.sh")" \
-    lanes "$mode" "" BUNDLE "$@" </dev/null 2>&1)
+    lanes "$mode" BUNDLE "$@" </dev/null 2>&1)
   MODAL_STATUS=$?
 }
 
@@ -158,6 +159,17 @@ opens_the_lane_with_the_chosen_agent() {
   has "$(rex_calls)" "lanes_open path=$(worktree_of fresh) branch=fresh main=$REPO repo=forge-name agent=codex --full-auto"
 }
 
+switches_the_app_that_shows_the_modal() {
+  create fresh
+  has "$(rex_calls)" "-C client:app do - --action lanes_open"
+}
+
+lets_rex_choose_the_app_when_no_app_shows_the_modal() {
+  FAKE_OWNER=null create fresh
+  has "$(rex_calls)" "do - --action lanes_open"
+  lacks "$(rex_calls)" "-C"
+}
+
 opening_a_worktree_prints_the_result_and_leaves_the_switch_to_init() {
   run_modal "$REPO" find "$REPO" main "$REPO" repo list git no-such-agent
   eq "$MODAL_OUTPUT" "{}"$'\n'"git" "the result, then the agents"
@@ -236,6 +248,8 @@ for name in \
   refuses_a_folder_that_is_in_the_way \
   creates_a_new_branch_from_the_focused_pane \
   opens_the_lane_with_the_chosen_agent \
+  switches_the_app_that_shows_the_modal \
+  lets_rex_choose_the_app_when_no_app_shows_the_modal \
   opening_a_worktree_prints_the_result_and_leaves_the_switch_to_init \
   removes_a_worktree_and_closes_its_lane \
   removes_the_selected_path_when_its_branch_moves \
